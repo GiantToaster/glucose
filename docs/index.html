@@ -946,6 +946,15 @@ function refresh() {
   return refreshing;
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+// Värdet i fliktiteln, så att det syns även när sidan ligger i bakgrunden
+function tabTitle(last) {
+  if (!last) { document.title = 'Glucose'; return; }
+  const v = mm(last.v), age = Math.round((Date.now() - last.t) / 6e4);
+  document.title = age > 15 ? `${f1(v)} (${dur(age * 6e4)} old) · Glucose` : `${f1(v)} ${ARROWS[last.trend] || ''} · Glucose`;
+}
+// Medan fliken är dold hämtas bara senaste värdet, för fliktiteln. Utan flikens id (c), så räknas sidan inte som
+// öppen och servern släpper ändå AI-modellen. Resten av sidan uppdateras när man går tillbaka till fliken.
+const titleOnly = () => api('/api/now').then(n => { if (document.hidden && n.status !== 'login') tabTitle(n.last); }, () => {});
 async function refreshOnce() {
   let n, s, r, o, u, inc;
   try {
@@ -1006,7 +1015,7 @@ async function refreshOnce() {
       let since = null; if (day === null && !old) for (let i = rd.length - 1; i >= 0 && rd[i][1] < 70; i--) since = rd[i][0];
       $('lowtip').textContent = old ? `The last reading was ${zw.toLowerCase()} (${f1(v)}) ${dur(age * 6e4)} ago. No new readings since.`
         : (zcls.includes('vlow') ? 'Very low, below 3.0. ' : '') + (since && Date.now() - since >= 6e4 ? `Below 3.9 since ${hhmm(since)} (${dur(Date.now() - since)}). ` : '') + 'Treat it first. You can log it afterwards.';
-      document.title = old ? `${f1(v)} (${dur(age * 6e4)} old) · Glucose` : `${f1(v)} ${ARROWS[n.last.trend] || ''} · Glucose`; // syns i fliken även när sidan ligger i bakgrunden
+      tabTitle(n.last);
     } else {
       // acttop behålls: utan den hittar flikbytet inte kortet, och det kunde bli kvar dolt (eller synas på alla flikar)
       $('nowbox').classList.remove('old'); $('cur').textContent = '–'; $('cur').style.color = ''; $('arrow').textContent = ''; $('state').hidden = true; $('hero').className = 'card hero acttop'; $('hero').hidden = tabNow !== 'act'; lowMode(false);
@@ -3026,7 +3035,7 @@ nowTime();
 try { const k = localStorage.getItem('tab'); if (k && $('tab-' + k)) showTab(k); } catch {}
 api('/api/db').then(d => { base = normDb(d); db = clone(base); }).catch(() => {}).finally(() => { setTarget(db.settings); renderMeals(); renderLib(); renderInsulin(); renderTarget(); syncNav(); refresh(); });
 let rz; addEventListener('resize', () => { clearTimeout(rz); rz = setTimeout(() => { drawChart(); if (!$('tab-ins').hidden) { renderWeek(); renderMonth(); renderYear(); } }, 150); });
-setInterval(() => { if (!document.hidden) refresh(); }, 6e4); // inte medan fliken är dold (då släpper servern också AI-modellen)
+setInterval(() => { if (!document.hidden) refresh(); else titleOnly(); }, 6e4); // dold flik: bara fliktiteln (då släpper servern också AI-modellen)
 </script>
 </body>
 </html>
