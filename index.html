@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Blood glucose</title>
+<title>Glucose</title>
 <link rel="icon" href="/icon.svg">
 <!-- Ikon och namn när sidan läggs till på mobilens hemskärm -->
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
@@ -698,6 +698,7 @@ const api = (p, o = {}) => fetch(p, o.body ? { ...o, headers: { 'content-type': 
 function lockPage(on) {
   const was = document.documentElement.classList.contains('locked'); document.documentElement.classList.toggle('locked', on); $('authf').hidden = !on;
   if (on && !was) { setStatus('Locked: enter the passcode', false); $('status').title = ''; $('apc').focus(); }
+  if (on) tabTitle(null); // inget värde i fliktiteln medan sidan är låst
 }
 // Ritar om en del av sidan bara när innehållet ändrats. Då behåller tangentbordet sitt fokus vid minutuppdateringen
 // (förut hamnade fokus på <body> varje minut), och skärmläsare läser inte upp samma sak igen. Ändras innehållet
@@ -836,7 +837,7 @@ const PAGE = uid();
 addEventListener('pagehide', () => { try { navigator.sendBeacon('/api/bye?c=' + PAGE); } catch {} });
 addEventListener('pageshow', e => { if (e.persisted) refresh(); }); // tillbaka från bakåt-cachen: säg till igen
 // Bara en uppdatering åt gången: kommer en ny medan en pågår körs den direkt efter (förut kunde två svar komma i fel
-// ordning och ett äldre skriva över ett nyare). Sidan frågar inte varje minut medan fliken är dold.
+// ordning och ett äldre skriva över ett nyare). Medan fliken är dold hämtas bara fliktiteln (titleOnly nedan).
 let refreshing = null, refreshAgain = false;
 function refresh() {
   if (refreshing) { refreshAgain = true; return refreshing; }
@@ -844,15 +845,28 @@ function refresh() {
   return refreshing;
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
-// Värdet i fliktiteln, så att det syns även när sidan ligger i bakgrunden
+// Värdet i fliktiteln, så att det syns även när sidan ligger i bakgrunden. Med enhet och riktningen i ord: titeln är
+// sidans namn för en skärmläsare, och "↘" läses som "south east arrow". Över 15 min gammalt står åldern i stället.
+// Låst sida: bara namnet (låset ska inte visa några värden).
+const TITLE = 'Glucose';
 function tabTitle(last) {
-  if (!last) { document.title = 'Glucose'; return; }
-  const v = mm(last.v), age = Math.round((Date.now() - last.t) / 6e4);
-  document.title = age > 15 ? `${f1(v)} (${dur(age * 6e4)} old) · Glucose` : `${f1(v)} ${ARROWS[last.trend] || ''} · Glucose`;
+  if (!last || document.documentElement.classList.contains('locked')) { document.title = TITLE; return; }
+  const v = mm(last.v), age = Math.round((Date.now() - last.t) / 6e4), how = age > 15 ? dur(age * 6e4) + ' old' : TREND[last.trend];
+  document.title = `${f1(v)} mmol/L${how ? ', ' + how : ''} · ${TITLE}`;
 }
 // Medan fliken är dold hämtas bara senaste värdet, för fliktiteln. Utan flikens id (c), så räknas sidan inte som
 // öppen och servern släpper ändå AI-modellen. Resten av sidan uppdateras när man går tillbaka till fliken.
-const titleOnly = () => api('/api/now').then(n => { if (document.hidden && n.status !== 'login') tabTitle(n.last); }, () => {});
+// En fråga åt gången (och inte under en vanlig uppdatering), som ger upp efter 15 s, så att en server som inte svarar
+// inte samlar på sig hängande anrop. Utan svar räknas åldern ändå upp på det senaste värdet: aldrig ett gammalt värde
+// som ser nytt ut.
+let titling = false;
+function titleOnly() {
+  if (titling || refreshing) return;
+  titling = true;
+  api('/api/now', AbortSignal.timeout ? { signal: AbortSignal.timeout(15e3) } : {})
+    .then(n => { lastNow = n.last || null; }, e => { if (!e.auth) console.error('title:', e); })
+    .finally(() => { titling = false; if (document.hidden) tabTitle(lastNow); });
+}
 async function refreshOnce() {
   let n, s, r, o, u, inc;
   try {
@@ -862,7 +876,7 @@ async function refreshOnce() {
     const lastT = day === null && rd.length ? rd[rd.length - 1][0] : 0; inc = lastT > Date.now() - 24 * 36e5;
     u = inc ? '/api/readings?from=' + (lastT + 1) : rdUrl();
     [n, s, r, o] = await Promise.all([api('/api/now?c=' + PAGE), api('/api/stats'), api(u), api('/api/outcomes?since=' + (Date.now() - 4 * 36e5))]);
-  } catch (e) { if (e.auth) return; console.error('refresh:', e); setStatus('No contact with the dashboard server. Trying again every minute.', false); $('status').title = ''; return; }
+  } catch (e) { if (e.auth) return; console.error('refresh:', e); setStatus('No contact with the dashboard server. Trying again every minute.', false); $('status').title = ''; tabTitle(lastNow); return; }
   // Ett fel när sidan ritas är inget avbrott i kontakten: det skrivs ut i konsolen och sägs som det är
   try {
     if (inc && day === null) { const end = rd.length ? rd[rd.length - 1][0] : 0; rd = [...rd.filter(p => p[0] >= Date.now() - 24 * 36e5), ...r.filter(p => p[0] > end)]; }
@@ -917,7 +931,7 @@ async function refreshOnce() {
     } else {
       // acttop behålls: utan den hittar flikbytet inte kortet, och det kunde bli kvar dolt (eller synas på alla flikar)
       $('nowbox').classList.remove('old'); $('cur').textContent = '–'; $('cur').style.color = ''; $('arrow').textContent = ''; $('state').hidden = true; $('hero').className = 'card hero acttop'; $('hero').hidden = tabNow !== 'act'; lowMode(false);
-      $('age').textContent = 'no current reading'; $('nowbox').setAttribute('aria-label', 'No current glucose reading'); document.title = 'Glucose';
+      $('age').textContent = 'no current reading'; $('nowbox').setAttribute('aria-label', 'No current glucose reading'); tabTitle(null);
     }
     // Har under halva dygnet värden (t.ex. efter ett sensorbyte) står täckningen i stället för en procent som bygger på
     // några få värden ("0 % in range" efter en uppvärmning). Samma gräns som dagsstaplarna.
