@@ -845,14 +845,13 @@ function refresh() {
   return refreshing;
 }
 document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
-// Värdet i fliktiteln, så att det syns även när sidan ligger i bakgrunden. Med enhet och riktningen i ord: titeln är
-// sidans namn för en skärmläsare, och "↘" läses som "south east arrow". Över 15 min gammalt står åldern i stället.
-// Låst sida: bara namnet (låset ska inte visa några värden).
+// Värdet i fliktiteln, så att det syns även när sidan ligger i bakgrunden: siffran och pilen, eller åldern när värdet
+// är över 15 min gammalt. Låst sida: bara namnet (låset ska inte visa några värden).
 const TITLE = 'Glucose';
 function tabTitle(last) {
   if (!last || document.documentElement.classList.contains('locked')) { document.title = TITLE; return; }
-  const v = mm(last.v), age = Math.round((Date.now() - last.t) / 6e4), how = age > 15 ? dur(age * 6e4) + ' old' : TREND[last.trend];
-  document.title = `${f1(v)} mmol/L${how ? ', ' + how : ''} · ${TITLE}`;
+  const v = mm(last.v), age = Math.round((Date.now() - last.t) / 6e4), how = age > 15 ? `(${dur(age * 6e4)} old)` : ARROWS[last.trend];
+  document.title = `${f1(v)}${how ? ' ' + how : ''} · ${TITLE}`;
 }
 // Medan fliken är dold hämtas bara senaste värdet, för fliktiteln. Utan flikens id (c), så räknas sidan inte som
 // öppen och servern släpper ändå AI-modellen. Resten av sidan uppdateras när man går tillbaka till fliken.
