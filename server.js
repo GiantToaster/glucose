@@ -883,9 +883,11 @@ function removeEntry(id) {
 // knapparna fanns har fått dem en gång.
 // alias: namn man skrivit eller slagit ihop, och rätten de hör till ("Same as …?" och Count as one). merges: de 5 senaste
 // sammanslagningarna, så att Undo kan ändra tillbaka. mealsSent: en bot som kopplades in innan /all fanns har fått veta det.
+// sameQ: de 10 senaste obesvarade "Same as …?" (nonce -> måltiden), så att knapparna fungerar i ett dygn, efter en omstart
+// och även när en annan fråga (Change dose, How many units?) kommit emellan.
 // code/codeAt/tries: parkopplingskoden gäller i 15 minuter och för högst 5 felaktiga försök, sedan behövs en ny från Settings
 // (förut gällde den tills någon kopplade in, och vem som helst som kände till boten kunde gissa obegränsat).
-const TF = path.join(DIR, 'telegram.json'), TG0 = { token: '', bot: '', chat: null, who: '', code: '', codeAt: 0, tries: 0, offset: 0, last: [], report: false, sentW: '', sentM: '', fav: true, favSent: false, staleT: 0, stale: true, piw: true, piKey: '', alias: {}, merges: [], mealsSent: false };
+const TF = path.join(DIR, 'telegram.json'), TG0 = { token: '', bot: '', chat: null, who: '', code: '', codeAt: 0, tries: 0, offset: 0, last: [], report: false, sentW: '', sentM: '', fav: true, favSent: false, staleT: 0, stale: true, piw: true, piKey: '', alias: {}, merges: [], mealsSent: false, sameQ: {} };
 const CODE_MS = 15 * 6e4, CODE_TRIES = 5;
 const codeOk = () => !!tg.code && Date.now() - (tg.codeAt || 0) < CODE_MS && (tg.tries || 0) < CODE_TRIES;
 const newCode = () => ({ code: String(crypto.randomInt(10000000, 100000000)), codeAt: Date.now(), tries: 0 });
@@ -1181,6 +1183,8 @@ function setAlias(from, to) {
 async function askSame(r, late) {
   const { cands, fresh } = r.same, nonce = crypto.randomBytes(3).toString('hex'), one = cands.length === 1;
   tgPending = { ...r, at: Date.now(), nonce, late };
+  const qs = { ...(tg.sameQ || {}), [nonce]: tgPending }; for (const k of Object.keys(qs).slice(0, -10)) delete qs[k];
+  tg.sameQ = qs; saveTg();
   const dose = r.ins != null ? `\n<i>${r.ins} ${r.ins === 1 ? 'unit' : 'units'}, logged when you answer.</i>` : '';
   const text = one ? `Same as <b>${he(cands[0])}</b>?\nYou wrote <i>${he(fresh)}</i>. Tap <b>Same</b> to count it as that meal, or <b>New meal</b> to keep your name.${dose}`
     : `<i>${he(fresh)}</i> looks like meals you've logged before. Which one is it?${dose}`;
@@ -1201,8 +1205,12 @@ function pickSame(p, pick) {
   }
   return r;
 }
-async function sameAnswer(pick, id) {
-  const p = tgPending; tgPending = null;
+// p: frågan (tgPending när man svarar med text, tg.sameQ när man trycker). Den tas bort så att den bara loggas en gång.
+// Förut gällde knapparna bara tgPending i 30 minuter: ett tryck efter det (eller efter en annan fråga) loggade ingenting.
+const SAME_MS = 24 * 36e5;
+async function sameAnswer(p, pick, id) {
+  if (tgPending && tgPending.nonce === p.nonce) tgPending = null;
+  if (tg.sameQ && tg.sameQ[p.nonce]) { tg.sameQ = { ...tg.sameQ }; delete tg.sameQ[p.nonce]; saveTg(); }
   return tgMeal(pickSame(p, pick), id, p.late);
 }
 
@@ -1412,11 +1420,13 @@ async function tgHandle(u) {
     if (!tg.chat || !q.message || q.message.chat.id !== tg.chat) return;
     const [, act, id] = String(q.data || '').match(/^([a-z]):(.+)$/) || [], answer = text => tgApi('answerCallbackQuery', { callback_query_id: q.id, text }).catch(() => {});
     if ('lpjtnkcre'.includes(act || '-')) return tgListTap(q, act, id, answer);
-    if (act === 'a') { // "Same as …?": gäller bara den senaste frågan, och knapparna tas bort när man tryckt
-      const [nonce, pick] = id.split(':'), ok = tgPending && tgPending.same && tgPending.nonce === nonce && Date.now() - tgPending.at < 30 * 6e4;
-      await answer(ok ? '' : 'That question has expired. Send the meal again.');
+    if (act === 'a') { // "Same as …?": gäller i ett dygn (tg.sameQ), och knapparna tas bort när man tryckt
+      const [nonce, pick] = id.split(':'), p = tg.sameQ && tg.sameQ[nonce], ok = !!p && Date.now() - p.at < SAME_MS;
+      await answer('');
       await tgApi('editMessageReplyMarkup', { chat_id: tg.chat, message_id: q.message.message_id, reply_markup: { inline_keyboard: [] } }).catch(() => {});
-      if (ok) await sameAnswer(pick, 'tg' + u.update_id);
+      if (ok) await sameAnswer(p, pick, 'tg' + u.update_id);
+      // Ett meddelande i chatten, inte bara en popup som försvinner: annars syns det inte att inget loggades
+      else await tgSay(p ? 'That question is more than a day old, so nothing was logged. Send the meal again.' : 'That question was already answered or is too old. Nothing new was logged.');
       return;
     }
     if (act === 'x') {
@@ -1488,8 +1498,8 @@ async function tgHandle(u) {
   // Svar på "How many units?", på en dos som behövde bekräftas eller på "Same as …?" (gäller i 30 min)
   if (tgPending && Date.now() - tgPending.at < 30 * 6e4) {
     if (tgPending.same) {
-      if (/^(yes|ja|j|y|ok|same|samma|japp|jepp)$/i.test(text)) return sameAnswer(0, 'tg' + u.update_id);
-      if (/^(no|nej|n|new|ny|nytt|new meal|ny rätt|nope)$/i.test(text)) return sameAnswer('n', 'tg' + u.update_id);
+      if (/^(yes|ja|j|y|ok|same|samma|japp|jepp)$/i.test(text)) return sameAnswer(tgPending, 0, 'tg' + u.update_id);
+      if (/^(no|nej|n|new|ny|nytt|new meal|ny rätt|nope)$/i.test(text)) return sameAnswer(tgPending, 'n', 'tg' + u.update_id);
       if (unitsReply(text) !== null) return tgSay('First tap <b>Same</b> or <b>New meal</b> above (or reply <i>yes</i> or <i>no</i>).');
     } else {
       if (tgPending.confirm && /^(yes|ja|j|y|ok)$/i.test(text)) { const p = tgPending; tgPending = null; return tgLogged(p, 'tg' + u.update_id); }
