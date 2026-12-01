@@ -14,8 +14,8 @@
 <script>try { const t = localStorage.getItem('theme'); if (t === 'light' || t === 'dark') document.documentElement.dataset.theme = t; if (localStorage.getItem('btns') === 'hide') document.documentElement.dataset.btns = 'hide'; } catch {}</script>
 <style>
 /* Statusfärgerna bär text (glukosvärden, tabellsiffror, etiketter) och klarar 4.5:1 mot --card och --sub i båda teman.
-   --high-fill är den klara gula för ytor utan text (staplar). --field är kanten på inmatningsfält (minst 3:1). */
-:root{color-scheme:light dark;--bg:#f5f6f7;--card:#fff;--sub:#f0f2f4;--fg:#101418;--mut:#5d6870;--bd:#e2e5e8;--field:#7d878f;--ok:#08745f;--low:#c42b2b;--high:#8f6000;--high-fill:#d99a00;--acc:#101418;--note:#1f6bc2;--onacc:#fff;--sh:0 1px 2px rgba(16,20,24,.05);--dlgbd:transparent;--dlgsh:0 24px 64px rgba(0,0,0,.35);--lbbg:var(--low);--lbfg:#fff;--tbg:#101418;--tfg:#f5f6f7;--meal:#2f9a4c;--ins:#b0336f;--sys:#4a6380}
+   --high-fill är den gula för ytor utan text (staplar), minst 3:1 mot --card och --sub (WCAG 1.4.11). --field är kanten på inmatningsfält (minst 3:1). */
+:root{color-scheme:light dark;--bg:#f5f6f7;--card:#fff;--sub:#f0f2f4;--fg:#101418;--mut:#5d6870;--bd:#e2e5e8;--field:#7d878f;--ok:#08745f;--low:#c42b2b;--high:#8f6000;--high-fill:#b07d00;--acc:#101418;--note:#1f6bc2;--onacc:#fff;--sh:0 1px 2px rgba(16,20,24,.05);--dlgbd:transparent;--dlgsh:0 24px 64px rgba(0,0,0,.35);--lbbg:var(--low);--lbfg:#fff;--tbg:#101418;--tfg:#f5f6f7;--meal:#2f9a4c;--ins:#b0336f;--sys:#4a6380}
 /* Tema: följer systemet, eller det man valt under Settings (data-theme på <html>) */
 @media(prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#0b0d0f;--card:#131619;--sub:#1b1f23;--fg:#e9ecee;--mut:#9aa4ac;--bd:#252b30;--field:#6b767e;--ok:#2bb39a;--low:#f05a5a;--high:#f0b429;--high-fill:#f0b429;--acc:#c8cfd5;--note:#5aa9ff;--onacc:#0b0d0f;--sh:none;--dlgbd:var(--bd);--dlgsh:none;--lbbg:#e05050;--lbfg:#0b0d0f;--tbg:#2b3238;--tfg:#f1f3f5;--meal:#6cc77c;--ins:#d8689f;--sys:#8ea6c2}}
 :root[data-theme=dark]{color-scheme:dark;--bg:#0b0d0f;--card:#131619;--sub:#1b1f23;--fg:#e9ecee;--mut:#9aa4ac;--bd:#252b30;--field:#6b767e;--ok:#2bb39a;--low:#f05a5a;--high:#f0b429;--high-fill:#f0b429;--acc:#c8cfd5;--note:#5aa9ff;--onacc:#0b0d0f;--sh:none;--dlgbd:var(--bd);--dlgsh:none;--lbbg:#e05050;--lbfg:#0b0d0f;--tbg:#2b3238;--tfg:#f1f3f5;--meal:#6cc77c;--ins:#d8689f;--sys:#8ea6c2}:root[data-theme=light]{color-scheme:light}
@@ -45,7 +45,7 @@ kbd{font-family:inherit;font-size:var(--fs-xs);font-weight:600;line-height:1;pad
 .top{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 0}
 .brand{display:flex;align-items:center;gap:8px;font-size:var(--fs-md)}.brand h1{font-size:inherit;font-weight:700}.logo{width:20px;height:20px;color:var(--fg);flex:none}
 .hr{display:flex;align-items:center;gap:6px;min-width:0}
-.pill{display:inline-flex;align-items:center;gap:7px;font-size:var(--fs-sm);color:var(--mut);padding:4px 10px;border-radius:999px;border:1px solid var(--bd);max-width:min(62vw,460px)}.pill span{overflow-wrap:anywhere;line-height:1.35}.pill.err,.pill.stale{border-radius:12px}.pill i{flex:none;width:7px;height:7px;border-radius:50%;background:var(--mut)}
+.pill{display:inline-flex;align-items:center;gap:7px;font-size:var(--fs-sm);color:var(--mut);padding:4px 10px;border-radius:999px;border:1px solid var(--bd);max-width:min(62vw,460px)}.pill span{overflow-wrap:anywhere;line-height:1.35}#stx{margin-left:calc(.28em - 7px)}#stx:empty{display:none}.pill.err,.pill.stale{border-radius:12px}.pill i{flex:none;width:7px;height:7px;border-radius:50%;background:var(--mut)}
 .pill.ok i{background:var(--ok);box-shadow:0 0 0 3px color-mix(in srgb,var(--ok) 25%,transparent)}.pill.stale{color:var(--fg);border-color:color-mix(in srgb,var(--high-fill) 60%,transparent);background:color-mix(in srgb,var(--high-fill) 16%,transparent)}.pill.stale i{background:var(--high-fill)}.pill.err{color:var(--low);border-color:color-mix(in srgb,var(--low) 40%,transparent)}.pill.err i{background:var(--low)}
 .hero{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:16px 28px;align-items:center;padding:20px 24px}
 /* Huvudkortet har bara fritextfältet (2026-11-17); Meal, Note och Low treatment ligger bakom Log-knappen i flikraden.
@@ -186,7 +186,7 @@ svg .ln.hot,svg .ln.sel{stroke-width:2;opacity:.9}svg .lane{stroke:var(--bd);str
 .occr{display:grid;grid-template-columns:minmax(120px,1fr) 80px minmax(0,1.3fr) minmax(0,1.7fr);gap:2px 14px;padding:8px 0;border-top:1px solid var(--bd);align-items:baseline}.occr:first-child{border-top:0}
 .occh{color:var(--mut);font-size:var(--fs-sm);padding:6px 0}
 /* Ett tillfälle som följdes av en känning: en svag röd ton över hela raden, så att det är det man ser först */
-.occr.lw{background:color-mix(in srgb,var(--low) 11%,transparent);margin:0 -14px;padding-inline:14px;border-top-color:transparent}.occr.lw+.occr{border-top-color:transparent}.occr.nc{color:var(--mut)}.ncw{display:block;font-size:var(--fs-sm);color:var(--mut)}.lowv{color:var(--low);font-weight:600}.hiv{color:var(--high);font-weight:600}.occr .okv{font-weight:600}
+.occr.lw{background:color-mix(in srgb,var(--low) 6%,transparent);margin:0 -14px;padding-inline:14px;border-top-color:transparent}.occr.lw+.occr{border-top-color:transparent}.occr.nc{color:var(--mut)}.ncw{display:block;font-size:var(--fs-sm);color:var(--mut)}.lowv{color:var(--low);font-weight:600}.hiv{color:var(--high);font-weight:600}.occr .okv{font-weight:600}
 @media(max-width:600px){.occr{display:flex;flex-wrap:wrap;gap:2px 14px}.occr.occh{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.occh+.occr{border-top:0}.occw{flex-basis:100%;font-weight:600;color:var(--fg)}.occr>span:last-child{flex-basis:100%}.occr>span:last-child:empty{display:none}}
 /* Settings: kortkommandona hopfällda. Hela raden är klickbar, med en pil som vrids när den är öppen. */
 
@@ -396,7 +396,7 @@ html.locked main>:not(#authf),html.locked .tabbar,html.locked aside,html.locked 
 <a class="skip" href="#t-act" id="skip">Skip to the sections</a>
 <header class="top">
   <div class="brand"><svg class="logo" width="20" height="20" viewBox="0 0 20 20" aria-hidden="true"><rect class="lgband" x="0" y="7" width="20" height="6" rx="1.5" opacity=".28"/><path d="M1.5 9.5c3 0 3.2 6 6.2 6S10.6 3.5 14 3.5s3.4 5.8 4.6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg><h1>Glucose</h1></div>
-  <div class="hr"><span class="pill" id="status"><i aria-hidden="true"></i><span role="status">Connecting…</span></span>
+  <div class="hr"><span class="pill" id="status"><i aria-hidden="true"></i><span role="status">Connecting…</span><span id="stx"></span></span>
     <button class="icon" id="pibtn" aria-label="Raspberry Pi status" title="Raspberry Pi status"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="20" height="8" x="2" y="2" rx="2"/><rect width="20" height="8" x="2" y="14" rx="2"/><path d="M6 6h.01M6 18h.01"/></svg></button>
     <button class="icon" id="gear" aria-label="Settings" title="Settings"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
   </div>
@@ -423,7 +423,7 @@ html.locked main>:not(#authf),html.locked .tabbar,html.locked aside,html.locked 
 </div>
 
 <main>
-<form class="card login" id="authf" hidden>
+<form class="card login" id="authf" hidden><input type="text" autocomplete="username" value="Glucose dashboard" hidden>
   <div class="dl">
     <h2>Enter the passcode</h2>
     <p class="mut m0">This dashboard asks for a passcode. You only need to enter it once on this device.</p>
@@ -635,7 +635,8 @@ html.locked main>:not(#authf),html.locked .tabbar,html.locked aside,html.locked 
     </div></section>
     <section class="sgw" id="authsec" aria-labelledby="sg10" hidden><h3 class="slab" id="sg10">Passcode</h3><div class="sg">
       <div class="srow"><span class="sname">Ask for a passcode<span class="sd" id="authst"></span></span><button id="aoff" aria-describedby="aoffq" hidden>Turn off</button></div>
-      <form class="srow wide" id="aset"><label class="sname" for="anew"><span id="anewl">Set a passcode</span><span class="sd">At least 6 characters. Each device asks for it once, then remembers it for a year.</span></label><div class="sbtn"><input id="anew" type="password" autocomplete="new-password" minlength="6" maxlength="200" aria-describedby="amsg2"><button id="asave">Save</button></div></form>
+      <div class="srow" id="acurw" hidden><label class="sname" for="acur">Current passcode<span class="sd">Needed to change or turn off the passcode</span></label><div class="sbtn"><input id="acur" form="aset" type="password" autocomplete="current-password" maxlength="200" aria-describedby="amsg2"></div></div>
+      <form class="srow wide" id="aset"><input type="text" autocomplete="username" value="Glucose dashboard" hidden><label class="sname" for="anew"><span id="anewl">Set a passcode</span><span class="sd">At least 6 characters. Each device asks for it once, then remembers it for a year.</span></label><div class="sbtn"><input id="anew" type="password" autocomplete="new-password" minlength="6" maxlength="200" aria-describedby="amsg2"><button id="asave">Save</button></div></form>
       <div class="srow" id="alogw" hidden><span class="sname">This device<span class="sd">Forget the passcode here</span></span><button id="alog">Lock this device</button></div>
     </div><span class="fine warnq" id="aoffq" aria-live="polite"></span><span class="fine warnq" id="amsg2" role="status"></span></section>
     <section class="sgw" id="acct" aria-labelledby="sg7" hidden><h3 class="slab" id="sg7">Account</h3><div class="sg">
@@ -690,9 +691,11 @@ const readDose = el => {
   if (isNaN(v)) el.reportValidity();
   return v;
 };
-const api = (p, o = {}) => fetch(p, o.body ? { ...o, headers: { 'content-type': 'application/json' } } : o).then(async r => {
+// x-glucose: anropet kommer från sidan själv (servern kräver det för GET-anrop som gör något, se fromPage i server.js)
+const api = (p, o = {}) => fetch(p, { ...o, headers: { 'x-glucose': '1', ...(o.body && { 'content-type': 'application/json' }) } }).then(async r => {
   if (r.status === 401) { const j = await r.clone().json().catch(() => ({})); if (j.auth) { lockPage(true); throw Object.assign(new Error('passcode'), { auth: true }); } }
-  return r.status >= 500 ? Promise.reject(new Error('HTTP ' + r.status)) : r.json();
+  if (r.status >= 500) { const j = await r.json().catch(() => ({})); throw Object.assign(new Error(j.error || 'HTTP ' + r.status), { server: j.error && j.error !== 'server error' ? j.error : '' }); }
+  return r.json();
 });
 // Låst: bara formuläret för koden syns (inga värden finns att visa ändå)
 function lockPage(on) {
@@ -730,8 +733,10 @@ document.addEventListener('keydown', e => {
   e.preventDefault(); e.stopPropagation(); const t = bs[(j + bs.length) % bs.length]; t.focus(); t.click();
 });
 const kbFocus = () => !!(document.activeElement && document.activeElement.matches(':focus-visible'));
-// Texten byts bara när den ändrats: fältet är en live-region (role=status), så samma text varje minut läses inte upp igen
-const setStatus = (t, ok = true, live = false, stale = false) => { const s = $('status').lastChild; if (s.textContent !== t) s.textContent = t; $('status').className = 'pill' + (!ok ? ' err' : live ? ' ok' : stale ? ' stale' : ''); };
+// Texten byts bara när den ändrats: fältet är en live-region (role=status), så samma text varje minut läses inte upp igen.
+// more: det som ändras varje minut (hur länge sedan), i en del utanför live-regionen, så att en skärmläsare inte avbryts
+// varje minut under ett avbrott (förut lästes "No new reading for 16 min", "17 min" … upp varje minut).
+const setStatus = (t, ok = true, live = false, stale = false, more = '') => { const s = $('status').querySelector('[role=status]'); if (s.textContent !== t) s.textContent = t; $('stx').textContent = more; $('status').className = 'pill' + (!ok ? ' err' : live ? ' ok' : stale ? ' stale' : ''); };
 // Meddelanderutan. Den visas först och fylls sedan, så att skärmläsare läser upp den. Medan musen är över den eller
 // fokus är i den (t.ex. på Undo) står tiden still, så att den inte försvinner mitt i. Dold kan den inte få fokus.
 // En ruta med en knapp (Undo, Try again) försvinner inte av sig själv: den står kvar tills man stänger den (✕ eller Esc)
@@ -875,7 +880,7 @@ async function refreshOnce() {
     const lastT = day === null && rd.length ? rd[rd.length - 1][0] : 0; inc = lastT > Date.now() - 24 * 36e5;
     u = inc ? '/api/readings?from=' + (lastT + 1) : rdUrl();
     [n, s, r, o] = await Promise.all([api('/api/now?c=' + PAGE), api('/api/stats'), api(u), api('/api/outcomes?since=' + (Date.now() - 4 * 36e5))]);
-  } catch (e) { if (e.auth) return; console.error('refresh:', e); setStatus('No contact with the dashboard server. Trying again every minute.', false); $('status').title = ''; tabTitle(lastNow); return; }
+  } catch (e) { if (e.auth) return; console.error('refresh:', e); setStatus(e.server || 'No contact with the dashboard server. Trying again every minute.', false); $('status').title = ''; tabTitle(lastNow); return; }
   // Ett fel när sidan ritas är inget avbrott i kontakten: det skrivs ut i konsolen och sägs som det är
   try {
     if (inc && day === null) { const end = rd.length ? rd[rd.length - 1][0] : 0; rd = [...rd.filter(p => p[0] >= Date.now() - 24 * 36e5), ...r.filter(p => p[0] > end)]; }
@@ -896,6 +901,8 @@ async function refreshOnce() {
     const tech = !txt && /HTTP \d|\/llu\/|fetch failed|ECONN|ENOTFOUND|EAI_AGAIN/i.test(n.status);
     setStatus(txt || (tech ? "Can't get new readings right now. Retrying every minute." : n.status), !!txt, n.status === 'ok' || n.status === 'demo');
     $('status').title = txt ? '' : n.status;
+    // db.json gick inte att läsa (servern tog tillbaka den förra versionen, eller sparar inget): det ska synas
+    if (n.dbAlert) { setStatus(n.dbAlert, false); $('status').title = ''; }
     $('acct').hidden = n.demo || n.status === 'login'; $('acctu').textContent = n.user || '';
     // LibreLinkUp-versionen (Settings): visas inte i demoläget, och skrivs inte över medan man ändrar den
     $('llusec').hidden = !!n.demo; if (n.llu && !lluEdit) { $('lluv').value = n.llu.version; $('lluv').placeholder = n.llu.std; }
@@ -907,7 +914,7 @@ async function refreshOnce() {
       // tätt intill siffran. Ett gammalt lågt värde får ändå lågläget, så att behandlingen är lätt att nå.
       const age = Math.round((Date.now() - n.last.t) / 6e4), old = age > 15;
       $('nowbox').classList.toggle('old', old);
-      if (old && txt) setStatus('No new reading for ' + dur(age * 6e4), true, false, true); // inte "Live" med grön prick när värdet är gammalt
+      if (old && txt && !n.dbAlert) setStatus('No new reading', true, false, true, 'for ' + dur(age * 6e4)); // inte "Live" med grön prick när värdet är gammalt
       $('cur').textContent = f1(v); $('cur').style.color = col(v);
       $('arrow').textContent = old ? '' : ARROWS[n.last.trend] || ''; $('arrow').style.color = col(v);
       $('state').hidden = false; $('state').textContent = old ? `${zw}, ${dur(age * 6e4)} old` : zw + (TREND[n.last.trend] ? ' · ' + TREND[n.last.trend] : ''); // riktningen i ord, inte bara som pil
@@ -1024,7 +1031,12 @@ function drawChart() {
   const span = (t1 - t0) / 36e5; let sp = span > 12 ? 4 : span > 3 ? 2 : 1;
   while ((w - l - r) / (span / sp) < 46 * z) sp *= 2; // glesare tider när etiketterna inte får plats bredvid varandra
   // Klockslag nära vänsterkanten börjar vid axeln i stället för att centreras ovanpå y-axelns "0"
-  for (let k = Math.ceil(t0 / 36e5) * 36e5; k < t1; k += sp * 36e5) { const x = X(k), near = x - l < 20 * z; if (near && X(k + sp * 36e5) - Math.max(x, l + 2) < 60 * z) continue; s += `<text x="${near ? Math.max(x, l + 2) : x}" y="${h - 6 * z}" text-anchor="${near ? 'start' : 'middle'}">${hhmm(k)}</text>`; }
+  // Hela timmar i lokal tid (förut hela timmar i UTC, så i en tidszon med halvtimmar stod det 00:30, 02:30 …), och med
+  // glesare tider bara jämna klockslag (00, 04, 08), även över ett byte till sommartid
+  const ticks = [], hd = new Date(t0); hd.setMinutes(0, 0, 0); if (+hd < t0) hd.setHours(hd.getHours() + 1);
+  while (hd.getHours() % sp) hd.setHours(hd.getHours() + 1);
+  for (; +hd < t1; hd.setHours(hd.getHours() + sp)) ticks.push(+hd);
+  for (const [i, k] of ticks.entries()) { const x = X(k), near = x - l < 20 * z; if (near && X(ticks[i + 1] ?? k + sp * 36e5) - Math.max(x, l + 2) < 60 * z) continue; s += `<text x="${near ? Math.max(x, l + 2) : x}" y="${h - 6 * z}" text-anchor="${near ? 'start' : 'middle'}">${hhmm(k)}</text>`; }
   s += '</g>';
   // Kurvan bryts vid luckor över 20 min (t.ex. sensorbyte), i stället för en rak linje som ser ut som mätvärden
   const segs = []; let prev = -Infinity;
@@ -1129,7 +1141,7 @@ function drawChart() {
   if (hvT !== null) hover(hvT); // en pågående avläsning följer med när grafen ritas om (varje minut)
   // Samma kurva som tabell för skärmläsare: en rad per timme med medel, lägsta och högsta (grafen går annars bara att läsa
   // av ett värde i taget med piltangenterna)
-  const byH = new Map(); for (const [t, v] of pts) { const k = Math.floor(t / 36e5) * 36e5, a = byH.get(k) || []; a.push(v); byH.set(k, a); }
+  const byH = new Map(); for (const [t, v] of pts) { const hk = new Date(t); hk.setMinutes(0, 0, 0); const k = +hk, a = byH.get(k) || []; a.push(v); byH.set(k, a); }
   setHTML($('chtab'), byH.size ? `<table><caption>Glucose per hour, mmol/L, ${day === null ? `last ${hrs} hours` : dshort(day)}</caption><thead><tr><th scope="col">Hour</th><th scope="col">Average</th><th scope="col">Lowest</th><th scope="col">Highest</th></tr></thead><tbody>`
     + [...byH].map(([k, a]) => `<tr><th scope="row">${hhmm(k)}</th><td>${f1(mm(a.reduce((x, y) => x + y, 0) / a.length))}</td><td>${f1(mm(Math.min(...a)))}</td><td>${f1(mm(Math.max(...a)))}</td></tr>`).join('') + '</tbody></table>' : '');
 }
@@ -1240,7 +1252,7 @@ function renderLog() {
 let cmpPer = 90, cmpAll = false; // cmpAll: visa även måltider som bara räknats en gång
 try { if (localStorage.getItem('cmpPer') === 'all') cmpPer = 0; } catch {}
 const inPer = t => !cmpPer || t >= Date.now() - cmpPer * 864e5;
-const hist = name => db.log.filter(m => m.name.toLowerCase() === name.toLowerCase() && inPer(m.t)).map(m => ({ m, o: out[m.id] || {} }))
+const hist = name => db.log.filter(m => nkey(m.name) === nkey(name) && inPer(m.t)).map(m => ({ m, o: out[m.id] || {} }))
   .filter(({ o }) => o.done && o.b && o.pk && tIn(o.b[1]));
 const summ = hs => {
   const avg = (a, f) => a.reduce((s, e) => s + f(e), 0) / a.length;
@@ -1253,11 +1265,11 @@ const summ = hs => {
 // steg). Nu: måltidens senaste utfall, utan dos, som en lugn rad som bara ändras när måltiden byts.
 function mealWarn() {
   const el = $('mwarn'), name = (db.meals.find(x => x.id === selMeal) || {}).name || typed(), d = $('mi2').value.trim() ? num($('mi2').value) : NaN;
-  const chk = name && !isNaN(d) ? doseCheck(name, d) : null, dup = name ? dupCheck(name, mclock.peek()) : null, k = name.toLowerCase(), lines = [];
+  const chk = name && !isNaN(d) ? doseCheck(name, d) : null, dup = name ? dupCheck(name, mclock.peek()) : null, k = nkey(name), lines = [];
   const armed = $('mlog').dataset.armed;
   if (dup) lines.push(`<b>Logged already?</b> ${esc(dup)}${armed ? ' Press <b>Log anyway</b> to log it again.' : ''}`);
   if (chk) lines.push(`<b>Check the dose:</b> ${esc(chk)}${armed && !dup ? ' Press <b>Log anyway</b> if it is right.' : ''}`);
-  const last = name && db.log.find(x => x.id !== editLog && x.name.toLowerCase() === k && (out[x.id] || {}).done && out[x.id].pk);
+  const last = name && db.log.find(x => x.id !== editLog && nkey(x.name) === k && (out[x.id] || {}).done && out[x.id].pk);
   if (last) {
     const o = out[last.id], low = o.lo && o.lo[1] < 70;
     lines.push(`<span class="mut">Last time (${dmid(last.t)}): peak ${f1(mm(o.pk[1]))}${low ? `, <b class="lowv">${lowWord(o.lo[1]).toLowerCase()} ${f1(mm(o.lo[1]))}</b> after ${dur(o.lo[0] - last.t)}` : ''}.</span>`);
@@ -1268,15 +1280,15 @@ function mealWarn() {
 // Samma måltid redan loggad inom 15 min (samma regel som i server.js för Telegram och fritexten): fråga innan den
 // räknas två gånger i insulinsumman och statistiken
 function dupCheck(name, t) {
-  const k = name.toLowerCase(), x = !isNaN(t) && db.log.find(m => m.id !== editLog && m.name.toLowerCase() === k && Math.abs(m.t - t) < 15 * 6e4);
+  const k = nkey(name), x = !isNaN(t) && db.log.find(m => m.id !== editLog && nkey(m.name) === k && Math.abs(m.t - t) < 15 * 6e4);
   return x ? `You already logged ${x.name}, ${units(x.ins)} at ${hhmm(x.t)}. Is this a second time?` : null;
 }
 // Kontroll av skrivfel (samma regel som i server.js): en dos långt från måltidens vanliga dos (sparad, annars medianen av
 // de senaste gångerna) eller över 30 enheter. Ingen rekommendation; den kräver bara ett extra tryck, "Log anyway".
 function doseCheck(name, ins) {
   if (!(ins > 0)) return null;
-  const k = name.toLowerCase(), saved = libMeal(name);
-  const past = db.log.filter(m => m.id !== editLog && m.name.toLowerCase() === k).slice(0, 10).map(m => m.ins).sort((a, b) => a - b);
+  const k = nkey(name), saved = libMeal(name);
+  const past = db.log.filter(m => m.id !== editLog && nkey(m.name) === k).slice(0, 10).map(m => m.ins).sort((a, b) => a - b);
   const ref = saved ? saved.ins : past.length >= 2 ? past[past.length >> 1] : null;
   if (ref > 0 && (ins >= ref * 2 || ins <= ref / 2) && Math.abs(ins - ref) >= 3)
     return `${ins} units is ${ins > ref ? (ins / ref >= 3 ? Math.round(ins / ref) : (ins / ref).toFixed(1)) + '× your usual' : 'much less than your usual'} ${units(ref)} for ${name}.`;
@@ -1291,7 +1303,7 @@ const disarm = () => { delete $('mlog').dataset.armed; $('mlog').textContent = e
 // (Ett reglage för att slå av dem togs bort 2026-11-10: de står i detaljvyn, som man själv öppnar.)
 const curv = {}; let curvBusy = false;
 function ghostHTML(m) {
-  const k = m.name.toLowerCase(), hs = db.log.filter(x => x.name.toLowerCase() === k && out[x.id] && (out[x.id].done || x.id === m.id)).slice(0, 9);
+  const k = nkey(m.name), hs = db.log.filter(x => nkey(x.name) === k && out[x.id] && (out[x.id].done || x.id === m.id)).slice(0, 9);
   if (!hs.some(x => x.id !== m.id)) return '';
   const head = '<div class="ghh"><h4>This time and earlier times</h4></div>';
   const now = Date.now(), need = hs.filter(x => !curv[x.id] || (!out[x.id].done && now - curv[x.id].at > 6e4));
@@ -1333,7 +1345,7 @@ function ghostHTML(m) {
 // Den måltid som visas står med i tabellen, markerad, så att man ser den bredvid de andra gångerna (pågår den fortfarande:
 // "so far"). Tabellen visas bara när det finns andra gånger att jämföra med.
 function pastTimes(m) {
-  const k = m.name.toLowerCase(), hs = db.log.filter(x => x.name.toLowerCase() === k && out[x.id] && (out[x.id].done || x.id === m.id)).slice(0, 9);
+  const k = nkey(m.name), hs = db.log.filter(x => nkey(x.name) === k && out[x.id] && (out[x.id].done || x.id === m.id)).slice(0, 9);
   if (!hs.some(x => x.id !== m.id)) return '';
   const v = p => p ? `<td style="color:${col(mm(p[1]))}">${f1(mm(p[1]))}</td>` : '<td>–</td>';
   const rows = hs.map(x => { const o = out[x.id], me = x.id === m.id;
@@ -1344,7 +1356,7 @@ function pastTimes(m) {
 // Raden under en måltid i Compared: en cell över hela bredden med listan i en .fold (on = redan utfälld)
 const cmpRow = (n, on) => `<tr role="row" class="cmpd"><td role="cell" colspan="6">${foldHtml(occList(n), on)}</td></tr>`;
 function renderCmp() {
-  const names = [...new Map(db.log.filter(m => !isCorr(m.name)).map(m => [m.name.toLowerCase(), m.name])).values()];
+  const names = [...new Map(db.log.filter(m => !isCorr(m.name)).map(m => [nkey(m.name), m.name])).values()];
   // Oftast ätna först (förut högsta toppen först, så att avsnittet slutade i en rad dåliga betyg). Kolumnen "Avg units"
   // (snittet av det man själv tog, samma tillfällen som utfallen) lades till på användarens begäran 2026-11-09; tidigare
   // fanns ingen dos här, eftersom en granskning läste dos bredvid utfall som en doseringsguide. Den är bara fakta, inget råd.
@@ -1405,7 +1417,7 @@ function foldOut(box, wrap, after) {
   f.classList.remove('on'); f.addEventListener('transitionend', e => { if (e.target === f) done(); }); setTimeout(done, 350);
 }
 function occList(n) {
-  const k = n.toLowerCase(), all = db.log.filter(m => m.name.toLowerCase() === k).sort((a, b) => b.t - a.t);
+  const k = nkey(n), all = db.log.filter(m => nkey(m.name) === k).sort((a, b) => b.t - a.t);
   const v = p => `<b style="color:${col(mm(p[1]))}">${f1(mm(p[1]))}</b>`;
   const row = m => {
     const o = out[m.id] || {}, b = o.b, pk = o.pk, lo = o.lo, low = lo && lo[1] < 70, counted = inPer(m.t) && o.done && b && pk && tIn(b[1]);
@@ -1440,7 +1452,7 @@ $('cmp').addEventListener('click', e => {
   const nx = tr.nextElementSibling, old = nx && nx.classList.contains('cmpd') ? nx : null;
   if (!open) { if (old) foldOut($('cmp'), old); return; }
   if (old) old.remove(); // en som höll på att fällas ihop
-  const name = (db.log.find(m => m.name.toLowerCase() === k) || {}).name; if (!name) return;
+  const name = (db.log.find(m => nkey(m.name) === k) || {}).name; if (!name) return;
   tr.insertAdjacentHTML('afterend', cmpRow(name, false)); foldIn(tr.nextElementSibling);
 });
 $('cmp').addEventListener('change', e => { if (e.target.id !== 'cmpsel') return; const [k, d] = e.target.value.split(':'); setCmpSort(k, +d); $('cmpsel').focus(); });
@@ -1517,10 +1529,10 @@ function profHtml(el, prof, per, parts = '') {
 }
 let selMeal = null, ddOpen = false;
 // Senast loggade först (det man äter ofta och nyss hamnar överst), sedan i bokstavsordning
-const lastT = name => { const k = name.toLowerCase(), x = db.log.find(m => m.name.toLowerCase() === k); return x ? x.t : 0; };
-const matches = () => { const q = selMeal ? '' : $('msearch').value.trim().toLowerCase(); return db.meals.filter(m => m.name.toLowerCase().includes(q)).sort((a, b) => lastT(b.name) - lastT(a.name) || a.name.localeCompare(b.name)); };
+const lastT = name => { const k = nkey(name), x = db.log.find(m => nkey(m.name) === k); return x ? x.t : 0; };
+const matches = () => { const q = selMeal ? '' : $('msearch').value.trim().toLowerCase(); return db.meals.filter(m => nkey(m.name).includes(q)).sort((a, b) => lastT(b.name) - lastT(a.name) || a.name.localeCompare(b.name)); };
 // Skrivet namn som inte finns i biblioteket loggas en gång (sparas inte som rätt)
-const typed = () => $('msearch').value.trim(), libMeal = name => db.meals.find(m => m.name.toLowerCase() === name.toLowerCase());
+const typed = () => $('msearch').value.trim(), libMeal = name => db.meals.find(m => nkey(m.name) === nkey(name));
 const FREE_HINT = 'Not in your saved meals. It will be logged, but not saved for next time.';
 const dose = m => `<span class="dose"><span class="du">Usual</span> <b>${units(m.ins)}</b></span>`;
 function renderMeals() {
@@ -1551,21 +1563,21 @@ let editId = null;
 // Under Saved: hur många gånger måltiden räknats i Compared och snittoppen (samma urval som tabellen). Raden fäller ut
 // varje tillfälle under måltiden, samma lista som i Compared (occList).
 const libHist = name => { const h = hist(name); if (!h.length) return ''; const x = summ(h);
-  const k = name.toLowerCase();
+  const k = nkey(name);
   return `<button class="lk hist" data-libocc="${esc(encodeURIComponent(k))}" aria-expanded="${libOpen.has(k)}" title="Show every time"><span class="chev" aria-hidden="true"></span><span>${x.n === 1 ? 'once' : x.n + ' times'}, avg peak <b style="color:${col(mm(x.peak))}">${f1(mm(x.peak))}</b></span></button>`; };
 const libRow = (name, on) => `<div class="libocc">${foldHtml(occList(name), on)}</div>`;
 function renderLib() {
   $('libn').textContent = db.meals.length || '';
   const cnt = new Map(); for (const x of db.log) { const k = cleanName(x.name).toLowerCase(); cnt.set(k, (cnt.get(k) || 0) + 1); }
-  const n = m => cnt.get(m.name.toLowerCase()) || 0;
+  const n = m => cnt.get(nkey(m.name)) || 0;
   setHTML($('lib'), [...db.meals].sort((a, b) => n(b) - n(a) || a.name.localeCompare(b.name)).map(m => m.id === editId
-    ? `<div class="opt edit"><input class="en" value="${esc(m.name)}" aria-label="Meal name"><div class="step"><button type="button" data-d="-0.5" aria-label="0.5 units less">−</button><input class="ei" inputmode="decimal" autocomplete="off" value="${esc(m.ins)}" aria-label="Usual dose (units)"><button type="button" data-d="0.5" aria-label="0.5 units more">+</button></div><button class="p" data-save="1">Save</button><button data-cancel="1">Cancel</button><button class="danger" data-rm="${esc(m.id)}">Remove meal</button></div>`
-    : `<div class="opt"><b>${esc(m.name)}</b>${libHist(m.name)}${dose(m)}<button class="rm" data-edit="${esc(m.id)}" aria-label="Edit ${esc(m.name)}">Edit</button></div>${libOpen.has(m.name.toLowerCase()) && hist(m.name).length ? libRow(m.name, true) : ''}`).join('')
+    ? `<div class="opt edit"><input class="en" value="${esc(m.name)}" aria-label="Meal name" maxlength="200"><div class="step"><button type="button" data-d="-0.5" aria-label="0.5 units less">−</button><input class="ei" inputmode="decimal" autocomplete="off" value="${esc(m.ins)}" aria-label="Usual dose (units)"><button type="button" data-d="0.5" aria-label="0.5 units more">+</button></div><button class="p" data-save="1">Save</button><button data-cancel="1">Cancel</button><button class="danger" data-rm="${esc(m.id)}">Remove meal</button></div>`
+    : `<div class="opt"><b>${esc(m.name)}</b>${libHist(m.name)}${dose(m)}<button class="rm" data-edit="${esc(m.id)}" aria-label="Edit ${esc(m.name)}">Edit</button></div>${libOpen.has(nkey(m.name)) && hist(m.name).length ? libRow(m.name, true) : ''}`).join('')
     || (!base ? '<div class="empty" role="status">Loading your saved meals…</div>' : '<div class="empty">Save the meals you eat often. They show up first when you log a meal.</div>'));
 }
 function saveEdit() {
   const row = $('lib').querySelector('.edit'), n = row.querySelector('.en'), name = n.value.trim();
-  const dup = db.meals.some(x => x.id !== editId && x.name.toLowerCase() === name.toLowerCase());
+  const dup = db.meals.some(x => x.id !== editId && nkey(x.name) === nkey(name));
   n.setCustomValidity(!name ? 'Enter a name.' : dup ? 'You already have a meal with that name.' : '');
   if (!n.reportValidity()) return;
   const ins = readDose(row.querySelector('.ei')); if (isNaN(ins)) return;
@@ -1599,8 +1611,10 @@ async function push(fn) {
   for (let i = 0; i < 5; i++) {
     if (!base) base = normDb(await api('/api/db'));
     const d = clone(base); fn(d);
-    const r = await fetch('/api/db', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(normDb(d)) }), j = await r.json();
+    const r = await fetch('/api/db', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(normDb(d)) }), j = await r.json().catch(() => ({}));
     if (r.status === 409) { base = normDb(j.db); continue; }
+    // Koden har gått ut: sidan låses som vid alla andra anrop (förut sa rutan bara att servern sa nej)
+    if (r.status === 401 && j.auth) { lockPage(true); throw Object.assign(new Error('passcode'), { status: 401, auth: true }); }
     if (!r.ok) throw Object.assign(new Error(j.error || 'HTTP ' + r.status), { status: r.status });
     base = normDb({ ...d, rev: j.rev }); return;
   }
@@ -1610,8 +1624,11 @@ async function push(fn) {
 // här: "Try again" gör om den, så att inget behöver skrivas in på nytt. Rutan står kvar tills man stänger den.
 // Meddelandet säger varför (förut stod det alltid att servern inte svarade, även när den sa nej till ändringen).
 let failed = null;
-const saveErr = e => e.status === 409 ? 'another device kept changing the data at the same time.' : e.status === 413 ? 'the change was too large.'
-  : e.status >= 400 && e.status < 500 ? `the dashboard server refused the change (${esc(e.message)}).` : 'no contact with the dashboard server.';
+// Serverns kontroll svarar med korta koder ("bad meals entry 3"); här blir de en mening (granskningen 2026-12-01)
+const REFUSED = [[/^bad (log|notes|meals) entry/, 'a name, note or dose was not valid, for example too long'], [/^bad settings/, 'a setting was not valid'], [/^rev missing|^bad data/, 'the page sent something the server did not expect. Reload the page']];
+const saveErr = e => e.auth ? 'the dashboard is locked. Enter the passcode, then press Try again.' : e.status === 409 ? 'another device kept changing the data at the same time.' : e.status === 413 ? 'the change was too large.'
+  : e.status >= 400 && e.status < 500 ? `the dashboard server refused the change: ${esc((REFUSED.find(([re]) => re.test(e.message)) || [, e.message])[1])}.`
+  : e.server ? esc(e.server) : e.status === 503 ? esc(e.message) : e.status >= 500 ? 'the dashboard server had an error.' : 'no contact with the dashboard server.';
 function save(fn) {
   fn(db); db = normDb(db); renderAll(); saving++;
   queue = queue.then(() => push(fn)).catch(e => { console.error('save:', e); failed = fn; toast(`Not saved: ${saveErr(e)}<button data-retry="1">Try again</button>`, 15000); })
@@ -1718,28 +1735,35 @@ $('mlist').onclick = e => {
   if (o.dataset.id) { pick(o.dataset.id); if (!coarse()) { $('mi2').focus(); $('mi2').select(); } } else if (o.dataset.corr) pickCorr(); else if (o.dataset.free) pickFree();
 };
 const pickCorr = () => { selMeal = null; $('msearch').value = 'Correction'; ddOpen = false; act = -1; $('mhint').className = 'mut'; $('mhint').textContent = 'Insulin without food. It counts in the insulin total but is not compared with meals.'; renderMeals(); $('mi2').focus(); };
+function stopEdit() {
+  const id = editId; editId = null; renderLib();
+  const b = id && $('lib').querySelector(`[data-edit="${CSS.escape(id)}"]`); if (b) b.focus();
+}
 $('lib').onclick = e => {
   const d = e.target.dataset;
   const rm = d.rm && db.meals.find(m => m.id === d.rm);
   if (rm) { editId = null; removeWithUndo('meals', rm); } // Remove finns bara i redigeringsläget
   if (d.edit) { editId = d.edit; renderLib(); $('lib').querySelector('.en').focus(); }
-  if (d.cancel) { editId = null; renderLib(); }
+  if (d.cancel) stopEdit();
   if (d.save) saveEdit();
 };
 $('lib').oninput = e => e.target.setCustomValidity('');
 $('lib').onkeydown = e => {
   if (!e.target.closest('.edit')) return;
   if (e.key === 'Enter') { e.preventDefault(); saveEdit(); }
-  if (e.key === 'Escape') { editId = null; renderLib(); }
+  if (e.key === 'Escape') stopEdit();
 };
 $('msave').onclick = () => {
   const name = $('mn').value.trim(); if (!name) { $('mn').focus(); return; }
+  const had = db.meals.find(x => nkey(x.name) === nkey(name));
+  if (had) { $('mn').setCustomValidity(`You already have ${had.name}, usual dose ${units(had.ins)}. Change it with Edit in the list.`); $('mn').reportValidity(); return; }
   const ins = readDose($('mi')); if (isNaN(ins)) return;
   const m = { id: uid(), name, ins };
   $('mn').value = ''; $('mi').value = '';
-  save(d => { d.meals = d.meals.filter(x => x.name.toLowerCase() !== name.toLowerCase()).concat({ ...m }); }); toast(`Saved <b>${esc(name)}</b>, usual dose ${units(ins)}.`);
+  save(d => { d.meals = d.meals.filter(x => nkey(x.name) !== nkey(name)).concat({ ...m }); }); toast(`Saved <b>${esc(name)}</b>, usual dose ${units(ins)}.`);
 };
 $('mn').onkeydown = $('mi').onkeydown = e => { if (e.key === 'Enter') $('msave').click(); };
+$('mn').oninput = () => $('mn').setCustomValidity('');
 // Dialogen är ett formulär: Enter i dos- eller tidsfältet loggar (Enter i sökrutan väljer måltid, se msearch.onkeydown)
 $('fmeal').onsubmit = ev => {
   ev.preventDefault();
@@ -1785,7 +1809,9 @@ function focusUndo(kb, back = logBack()) {
 function toastBack() { let r = tReturn; tReturn = null; if (typeof r === 'function') r = r(); if (canFocus(r)) r.focus(); }
 // Ändringar kan ångras: kopian från före ändringen läggs tillbaka (samma Undo-mönster som när något tas bort)
 function undoableEdit(list, id, msg, fn, kb, back) {
-  const old = (list === 'log' ? db.log : db.notes).find(x => x.id === id); if (!old) return;
+  // Borttagen på en annan enhet (eller med /undo i Telegram) medan dialogen var öppen: sägs, i stället för att inget händer
+  const old = (list === 'log' ? db.log : db.notes).find(x => x.id === id);
+  if (!old) { toast('Nothing was changed: that entry was removed on another device.', 8000); return; }
   const rid = uid(); restores.set(rid, { list, copy: { ...old }, replace: true });
   toast(`${msg}<button data-restore="${rid}">Undo</button>`, 8000); focusUndo(kb, back);
   save(fn);
@@ -1855,7 +1881,11 @@ $('log').onclick = e => {
 };
 // "Save to Meals": en loggad rätt (t.ex. från Telegram) sparas bland måltiderna med dosen som vanlig dos.
 // "Fläskfärs ris." blir "Fläskfärs ris", och loggen rättas så att rätten känns igen som sparad.
-const cleanName = s => String(s).trim().replace(/[\s.,;:!?]+$/, '');
+// Samma som cleanName i server.js (test/helpers.test.js kontrollerar att de inte glider isär). nkey: nyckeln en rätt
+// grupperas på, som på servern; förut grupperade sidan på små bokstäver utan att ta bort skiljetecken sist, så "Pizza."
+// och "Pizza" var en rätt i Telegram men två rader under Compared.
+const cleanName = s => String(s).trim().replace(/[\s.,;:!?]+$/, '').slice(0, 100);
+function nkey(n) { return cleanName(n).toLowerCase(); }
 function keepMeal(m) {
   const old = m.name, name = cleanName(old), nm = { id: uid(), name, ins: m.ins };
   if (!name || libMeal(name)) return;
@@ -1865,7 +1895,7 @@ function keepMeal(m) {
   toast(`Saved <b>${esc(name)}</b> to Meals with usual dose ${units(m.ins)}. Change it under Meals.<button data-restore="${rid}">Undo</button>`, 8000);
   focusUndo(kb, () => logBack());
   save(d => {
-    if (!d.meals.some(x => x.name.toLowerCase() === name.toLowerCase())) d.meals.push({ ...nm });
+    if (!d.meals.some(x => nkey(x.name) === nkey(name))) d.meals.push({ ...nm });
     if (old !== name) d.log.forEach(x => { if (x.name === old) x.name = name; });
   });
 }
@@ -1904,27 +1934,43 @@ $('authf').onsubmit = async e => {
     const r = await api('/api/auth/login', { method: 'POST', body: JSON.stringify({ code: $('apc').value }) });
     if (r.error) { $('amsg').textContent = r.error; $('amsg').className = 'err'; $('apc').setAttribute('aria-invalid', 'true'); $('apc').select(); return; }
     location.reload(); // allt hämtas på nytt med den nya nyckeln
-  } catch (err) { console.error('auth:', err); $('amsg').textContent = 'No contact with the dashboard server.'; $('amsg').className = 'err'; }
+  } catch (err) { console.error('auth:', err); $('amsg').textContent = err.server || 'No contact with the dashboard server.'; $('amsg').className = 'err'; }
   finally { b.disabled = false; }
 };
+// Byta eller stänga av koden kräver den nuvarande (utom på datorn själv, local). Svaret säger alltid vad som hände:
+// förut stod "The passcode is off." även när anropet misslyckats.
+let authNeedsCur = false;
 async function loadAuth() {
   let s; try { s = await api('/api/auth'); } catch { return; }
   $('authsec').hidden = !!s.demo;
-  $('authst').textContent = s.on ? 'On. Devices on your network need the passcode once.' : 'Off. Anyone on your home network can open the dashboard.';
+  $('authst').textContent = s.error || (s.on ? 'On. Devices on your network need the passcode once.' : 'Off. Anyone on your home network can open the dashboard.');
   $('anewl').textContent = s.on ? 'Change the passcode' : 'Set a passcode'; $('aoff').hidden = !s.on; $('alogw').hidden = !s.on || s.local;
+  authNeedsCur = s.on && !s.local; $('acurw').hidden = !authNeedsCur; $('acur').required = authNeedsCur;
 }
+const authCall = (p, o) => api(p, { method: 'POST', body: JSON.stringify(o) }).catch(e => ({ error: e.server || 'No contact with the dashboard server. Nothing changed.' }));
+const authErr = r => { $('amsg2').textContent = r.error; if (r.field === 'current') { $('acur').setAttribute('aria-invalid', 'true'); $('acur').select(); } };
+const needCur = () => { if (!authNeedsCur || $('acur').value) return false; $('acur').setCustomValidity('Enter the current passcode first.'); $('acur').reportValidity(); return true; };
 $('aset').onsubmit = async e => {
   e.preventDefault(); const v = $('anew').value;
+  if (needCur()) return;
   if (v.length < 6) { $('anew').setCustomValidity('Use at least 6 characters.'); $('anew').reportValidity(); return; }
-  const r = await api('/api/auth/set', { method: 'POST', body: JSON.stringify({ code: v }) }).catch(() => ({ error: 'No contact with the server.' }));
-  if (r.error) { $('amsg2').textContent = r.error; return; }
-  $('anew').value = ''; $('amsg2').textContent = 'Saved. Other devices ask for the new passcode the next time they open the dashboard.'; loadAuth();
+  const r = await authCall('/api/auth/set', { code: v, current: $('acur').value });
+  if (r.error) return authErr(r);
+  $('anew').value = ''; $('acur').value = ''; $('amsg2').textContent = 'Saved. Other devices ask for the new passcode the next time they open the dashboard.'; loadAuth();
 };
 $('anew').oninput = () => $('anew').setCustomValidity('');
+$('acur').oninput = () => { $('acur').setCustomValidity(''); $('acur').removeAttribute('aria-invalid'); };
 twoStep($('aoff'), 'aoffq', 'Anyone on your home network can then open the dashboard without a passcode.', 'Yes, turn off', async () => {
-  await api('/api/auth/off', { method: 'POST', body: '{}' }).catch(() => {}); $('amsg2').textContent = 'The passcode is off.'; await loadAuth(); $('anew').focus();
+  if (needCur()) return;
+  const r = await authCall('/api/auth/off', { current: $('acur').value });
+  if (r.error) return authErr(r);
+  $('acur').value = ''; $('amsg2').textContent = 'The passcode is off.'; await loadAuth(); $('anew').focus();
 });
-$('alog').onclick = async () => { await api('/api/auth/logout', { method: 'POST', body: '{}' }).catch(() => {}); location.reload(); };
+$('alog').onclick = async () => {
+  const r = await authCall('/api/auth/logout', {});
+  if (r.error) { $('amsg2').textContent = r.error.replace('Nothing changed', 'This device is still unlocked'); return; }
+  location.reload();
+};
 // −/+ på alla dosfält, även redigeringsrader som skapas senare
 document.addEventListener('click', e => {
   const b = e.target.closest('.step button'); if (!b) return;
@@ -1957,7 +2003,9 @@ function clock(inp, btn, dayId) {
         const y = day.value.match(/^(\d+)-(\d+)-(\d+)$/); if (!y) { day.setCustomValidity('Enter a day.'); return msg(day); }
         d.setFullYear(+y[1], y[2] - 1, +y[3]);
         if (d - Date.now() > 5 * 6e4) { day.setCustomValidity('That is in the future.'); return msg(day); }
-      } else if (d - Date.now() > 5 * 6e4) d.setDate(d.getDate() - 1); // en tid senare än nu betyder i går kväll
+      } else if (d - Date.now() > 2 * 36e5) d.setDate(d.getDate() - 1); // mer än 2 h senare än nu betyder i går kväll
+      // Strax senare än nu (en dos före maten): sägs, i stället för att tyst hamna i går som förut
+      else if (d - Date.now() > 5 * 6e4) { $(inp).setCustomValidity('That time is later than now. Press Now if you took it now, or pick an earlier time.'); return msg($(inp)); }
       return d.getTime();
     }
   };
@@ -2192,7 +2240,7 @@ function heatSvg(el, q, rhFit) {
     if ((n - 1 - j) % every === 0) sv += `<text class="rt${last && qLab(t, true) === 'Today' ? ' td' : ''}" x="${(l - 8 * z).toFixed(1)}" y="${(y + (rh - gap) / 2 + 4 * z).toFixed(1)}" text-anchor="end" aria-hidden="true">${qLab(t, last)}</text>`;
   });
   const sw = (b, lab) => `<span><i style="background:${b < 2 ? `repeating-linear-gradient(135deg,${HZ[b][1]} 0 3px,color-mix(in srgb,${HZ[b][1]} 55%,var(--card)) 3px 5px)` : HZ[b][1]}"></i>${lab}</span>`;
-  return `<svg class="hmap tipnav" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" tabindex="0" role="img" aria-label="Glucose every 15 minutes, one row per day, coloured by value: striped red under ${TLO}, green ${TLO} to ${THI}, ochre over ${THI}. Use the arrow keys to read each part.">${defs}${sv}<g aria-hidden="true">${qHours(z, i => l + i * cw, h - 5 * z)}</g></svg>`
+  return `<svg class="hmap tipnav" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" tabindex="0" role="group" aria-label="Glucose every 15 minutes, one row per day, coloured by value: striped red under ${TLO}, green ${TLO} to ${THI}, ochre over ${THI}. Use the arrow keys to read each part.">${defs}${sv}<g aria-hidden="true">${qHours(z, i => l + i * cw, h - 5 * z)}</g></svg>`
     + `<div class="yrlg hzlg" aria-hidden="true">${HZ.map(([, , lab], b) => sw(b, lab)).join('')}<span><i style="background:var(--sub)"></i>No readings</span></div>`
     + heatTable(q);
 }
@@ -2200,7 +2248,7 @@ function heatSvg(el, q, rhFit) {
 function heatTable(q) {
   const h = c => String(c / 4);
   const rows = q.map(([t, vals]) => { const c = [0, 0, 0, 0]; for (const v of vals) c[v == null ? 3 : tLo(v) ? 0 : tHi(v) ? 2 : 1]++; return `<tr><th scope="row">${esc(dDate(t))}</th>${c.map(x => `<td>${h(x)} h</td>`).join('')}</tr>`; }).join('');
-  return `<table class="sr"><caption>Hours each day below ${TLO}, in range and above ${THI} mmol/L</caption><thead><tr><th scope="col">Day</th><th scope="col">Below</th><th scope="col">In range</th><th scope="col">Above</th><th scope="col">No readings</th></tr></thead><tbody>${rows}</tbody></table>`;
+  return `<div class="sr"><table><caption>Hours each day below ${TLO}, in range and above ${THI} mmol/L</caption><thead><tr><th scope="col">Day</th><th scope="col">Below</th><th scope="col">In range</th><th scope="col">Above</th><th scope="col">No readings</th></tr></thead><tbody>${rows}</tbody></table></div>`;
 }
 const qViews = (el, q) => q && q.length ? `<h3 class="grp">Day by day</h3>${heatSvg(el, q)}` : '';
 // Dygnets fyra delar: tid i mål, en stapel låg / i mål / hög och perioden före (pl = vad den heter, som under nyckeltalen).
@@ -2341,7 +2389,7 @@ function renderYear() {
   const dayLg = `<div class="yrlg yrtop" aria-hidden="true"><b>In range each day</b>${sw(yrFill(60), 'Under 70 %')}${sw(yrFill(75), '70–79 %')}${sw(yrFill(85), '80–89 %')}${sw(yrFill(95), '90 % or more')}${sw('var(--low)', 'A low', 1)}</div>`;
   const weekLg = `<div class="yrlg" aria-hidden="true"><b>Each week</b>${sw('var(--high-fill)', 'Over ' + THI)}${sw('var(--ok)', 'In range')}${sw('var(--lowpat)', 'Under ' + TLO)}</div>`;
   const yc = yr.cur && yr.cur.cov >= 20 ? yr.cur : null; // nyckeltalen för hela perioden, mot målen
-  el.innerHTML = (yc ? ikpis(yc, null, '', yc.lows, null) : '') + `<h3 class="grp">${since}</h3>${dayLg}<div class="yrw" role="region" aria-label="Each day and week of the year. Scrolls sideways."><svg class="tipnav" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" tabindex="0" role="img" aria-label="${esc(say)} Use the arrow keys to read each day and week."><defs><pattern id="yrlo" patternUnits="userSpaceOnUse" width="6" height="6" patternTransform="rotate(45)"><rect width="6" height="6" style="fill:var(--low)"/><rect width="2.4" height="6" style="fill:var(--card)" opacity=".45"/></pattern></defs>${sv}</svg></div>${weekLg}`
+  el.innerHTML = (yc ? ikpis(yc, null, '', yc.lows, null) : '') + `<h3 class="grp">${since}</h3>${dayLg}<div class="yrw" role="region" aria-label="Each day and week of the year. Scrolls sideways."><svg class="tipnav" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" tabindex="0" role="group" aria-label="${esc(say)} Use the arrow keys to read each day and week."><defs><pattern id="yrlo" patternUnits="userSpaceOnUse" width="6" height="6" patternTransform="rotate(45)"><rect width="6" height="6" style="fill:var(--low)"/><rect width="2.4" height="6" style="fill:var(--card)" opacity=".45"/></pattern></defs>${sv}</svg></div>${weekLg}`
     + `<div class="yrst"><span><b>${good}</b> of ${have.length} days at 70 % or more</span>${best ? `<span>Best month <b>${new Date(best.t).toLocaleDateString('en-GB', { month: 'long' })}</b>, ${Math.round(best.s / best.n)} %</span>` : ''}</div>`;
   const yw = el.querySelector('.yrw'); if (yw) yw.scrollLeft = yw.scrollWidth; // de senaste veckorna syns först
 }
@@ -2595,6 +2643,9 @@ function setTheme(t) {
   try { if (t) localStorage.setItem('theme', t); else localStorage.removeItem('theme'); } catch {}
   $('theme').querySelectorAll('button').forEach(b => b.setAttribute('aria-checked', b.dataset.th === (t || '')));
   $('theme').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.th === (t || ''))); radios($('theme'));
+  // Webbläsarens och mobilens färgfält följer temat man valt här, inte bara systemets (förut ljust fält över mörk sida)
+  const TC = { light: '#f5f6f7', dark: '#0b0d0f' };
+  document.querySelectorAll('meta[name=theme-color]').forEach(m => { m.content = TC[t || (m.media.includes('dark') ? 'dark' : 'light')]; });
 }
 setTheme(document.documentElement.dataset.theme || '');
 $('theme').onclick = e => { const b = e.target.closest('button'); if (b) setTheme(b.dataset.th); };
@@ -2614,9 +2665,9 @@ $('btnsw').onchange = e => { setBtns(e.target.checked ? 'show' : 'hide'); render
 // den senast loggade) och markerar talet, så att man kan ändra det och trycka Log. Inget loggas av själva valet.
 function favMeals() {
   const since = Date.now() - 30 * 864e5, c = new Map();
-  for (const m of db.log) if (m.t >= since && !isCorr(m.name)) { const name = cleanName(m.name), k = name.toLowerCase(), x = c.get(k) || { name, n: 0, ins: m.ins }; x.n++; c.set(k, x); }
+  for (const m of db.log) if (m.t >= since && !isCorr(m.name)) { const name = cleanName(m.name), k = nkey(name), x = c.get(k) || { name, n: 0, ins: m.ins }; x.n++; c.set(k, x); }
   const out = [...c.values()].sort((a, b) => b.n - a.n);
-  for (const m of db.meals) if (out.length < 6 && !out.some(x => x.name.toLowerCase() === m.name.toLowerCase())) out.push({ name: m.name, ins: m.ins });
+  for (const m of db.meals) if (out.length < 6 && !out.some(x => nkey(x.name) === nkey(m.name))) out.push({ name: m.name, ins: m.ins });
   return out.slice(0, 6).map(x => { const sv = libMeal(x.name); return { name: x.name, ins: sv ? sv.ins : x.ins }; });
 }
 const favOpen = on => { $('qfavl').hidden = !on; $('qfav').setAttribute('aria-expanded', on); };
@@ -2762,6 +2813,7 @@ $('dlow').addEventListener('close', () => {
 document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && selId && !document.querySelector('dialog[open]') && !(e.target.closest && e.target.closest('input,select,textarea'))) { const kb = kbFocus() || document.activeElement === $('dtitle'), inList = detFrom === selId; if (inList) { closeFold(kb); return; } closeDet(); if (kb && $('chsvg')) $('chsvg').focus(); return; }
   if (!keysOn()) return; // avstängda under Settings (WCAG 2.1.4: enkeltangenter ska gå att stänga av)
+  if (document.documentElement.classList.contains('locked')) return; // låst: bara koden kan skrivas (förut öppnade L dialogen)
   // [ och ] kräver AltGr på svenska och tyska tangentbord (Ctrl+Alt i Windows, Alt på Mac): de godtas med den, andra
   // tangenter med Ctrl, Alt eller Cmd gör inget (förut fungerade [ och ] aldrig på ett svenskt tangentbord)
   const k = e.key.toLowerCase(), altgr = (k === '[' || k === ']') && !e.metaKey && (e.getModifierState && e.getModifierState('AltGraph') || e.altKey);
@@ -2826,7 +2878,7 @@ $('lib').addEventListener('click', e => {
   const nx = row.nextElementSibling, old = nx && nx.classList.contains('libocc') ? nx : null;
   if (!open) { if (old) foldOut($('lib'), old); return; }
   if (old) old.remove();
-  const m = db.meals.find(x => x.name.toLowerCase() === k); if (!m) return;
+  const m = db.meals.find(x => nkey(x.name) === k); if (!m) return;
   row.insertAdjacentHTML('afterend', libRow(m.name, false)); foldIn(row.nextElementSibling);
 });
 function showTab(k) {
@@ -2894,8 +2946,13 @@ function parseCsv(txt) {
   const mg = re => { const c = H.find(x => re.test(x)); return c ? /mg\/dl/i.test(c) : /mg\/dL/.test(txt.slice(0, 2000)); };
   const kH = mg(/historic|historisch|historisk/i) ? 1 : 18.016, kS = mg(/scan/i) ? 1 : 18.016;
   const D = /^(\d{1,4})[-/.](\d{1,2})[-/.](\d{1,4})[ T](\d{1,2}):(\d{2})(?::\d{2})?\s*([AP]M)?$/i, data = rows.slice(hi + 1);
-  // Dag först eller månad först: ett första tal över 12 betyder dag, ett andra över 12 betyder månad; annars Europas
-  let dmy = true; for (const r of data) { const m = (r[iT] || '').trim().match(D); if (!m || m[1].length === 4) continue; if (+m[1] > 12) { dmy = true; break; } if (+m[2] > 12) { dmy = false; break; } }
+  // Dag först eller månad först: ett första tal över 12 betyder dag, ett andra över 12 betyder månad. Avgör inget av dem
+  // (alla datum 1–12, t.ex. en export för 1–12 december) betyder AM/PM USA:s ordning, månad först; förut lästes
+  // "12-05-2026 08:30 AM" då som 12 maj. Annars Europas, och sidan frågar innan något sparas (guessed).
+  let dmy = null, ampm = false;
+  for (const r of data) { const m = (r[iT] || '').trim().match(D); if (!m || m[1].length === 4) continue; if (m[6]) ampm = true; if (+m[1] > 12) { dmy = true; break; } if (+m[2] > 12) { dmy = false; break; } }
+  const guessed = dmy === null && !ampm && data.some(r => { const m = (r[iT] || '').trim().match(D); return m && m[1].length !== 4 && m[1] !== m[2]; });
+  if (dmy === null) dmy = !ampm;
   const out = [];
   for (const r of data) {
     const m = (r[iT] || '').trim().match(D); if (!m) continue;
@@ -2906,6 +2963,7 @@ function parseCsv(txt) {
     const v = parseFloat(String(raw || '').replace(',', '.')), k = type === '0' ? kH : kS;
     if (v > 0 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) out.push([new Date(y, mo - 1, d, hh, +mi).getTime(), Math.round(v * k)]);
   }
+  out.guessed = guessed;
   return out;
 }
 $('imbtn').onclick = () => $('imfile').click();
@@ -2935,6 +2993,8 @@ $('imfile').onchange = async () => {
     const rows = parseCsv(await f.text());
     if (!rows.length) { $('imsg').textContent = 'No glucose readings found. Expected the CSV export from LibreView (Glucose History).'; return; }
     const t0 = rows.reduce((m, r) => Math.min(m, r[0]), Infinity), t1 = rows.reduce((m, r) => Math.max(m, r[0]), 0), span = `${new Date(t0).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })} to ${new Date(t1).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}`;
+    // Datumen kunde läsas på två sätt: fråga innan något sparas (en import går inte att ångra)
+    if (rows.guessed && !confirm(`The dates in this file could be day-month or month-day. They were read as day-month, which gives ${span}. Import them?`)) { $('imsg').textContent = 'Nothing was imported.'; return; }
     $('imsg').textContent = `Uploading ${rows.length} readings from ${span}…`;
     const r = await api('/api/import', { method: 'POST', body: JSON.stringify(rows) });
     $('imsg').textContent = r.error ? 'Import failed: ' + r.error : `Done: ${span}. ${r.added} new readings added, ${r.skipped} already there or not valid.`;

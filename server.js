@@ -35,7 +35,31 @@ const DIR = path.join(__dirname, DEMO ? 'data-demo' : 'data'), RF = path.join(DI
 // Mappen och filerna med inloggningsnyckeln och bot-token kan bara läsas av användaren som kör servern (700/600)
 fs.mkdirSync(DIR, { recursive: true, mode: 0o700 });
 try { fs.chmodSync(DIR, 0o700); } catch {}
-const writePrivate = (f, data) => { fs.writeFileSync(f, data, { mode: 0o600 }); try { fs.chmodSync(f, 0o600); } catch {} };
+// Skriver en fil säkert: först en temporär fil som tvingas ut på kortet (fsync), sedan ett namnbyte, så att ett
+// strömavbrott aldrig lämnar en halv eller tom fil. keep: den förra versionen ligger kvar som f.bak (en hårdlänk, ingen
+// kopia), så att en fil som ändå blivit oläsbar kan tas tillbaka. Förut skrevs auth.json och session.json direkt på plats.
+function writeAtomic(f, data, { mode, keep } = {}) {
+  const tmp = f + '.tmp', fd = fs.openSync(tmp, 'w', mode || 0o666);
+  try { fs.writeFileSync(fd, data); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  if (mode) try { fs.chmodSync(tmp, mode); } catch {}
+  if (keep && fs.existsSync(f)) { try { fs.rmSync(f + '.bak', { force: true }); fs.linkSync(f, f + '.bak'); } catch { try { fs.copyFileSync(f, f + '.bak'); } catch {} } }
+  fs.renameSync(tmp, f);
+}
+const writePrivate = (f, data, keep) => writeAtomic(f, data, { mode: 0o600, keep });
+// Läser en JSON-fil som skrivits med keep. Går den inte att läsa (avbrott, trasigt minneskort, en handredigering) sparas
+// den trasiga filen som f.broken-<tid> och den förra versionen (f.bak) används. ok: filen fanns inte alls (ny installation).
+// Kastar om varken filen eller kopian går att läsa: den som anropar avgör vad som är säkert då.
+const brokenSaved = new Set();
+function readJsonSafe(f, valid) {
+  let raw;
+  try { raw = fs.readFileSync(f, 'utf8'); } catch (e) { if (e.code !== 'ENOENT') throw e; raw = null; }
+  if (raw !== null) { try { const o = JSON.parse(raw); if (valid(o)) return { o }; } catch {} }
+  // Fanns inte: en ny installation, om det inte heller finns någon kopia
+  if (raw === null && !fs.existsSync(f + '.bak')) return { o: null };
+  if (raw !== null && !brokenSaved.has(f)) { brokenSaved.add(f); try { fs.copyFileSync(f, `${f}.broken-${Date.now()}`); } catch {} }
+  const o = JSON.parse(fs.readFileSync(f + '.bak', 'utf8')); if (!valid(o)) throw new Error(path.basename(f) + '.bak is not valid either');
+  return { o, restored: true };
+}
 // Filer som skapades innan detta (med 644) görs privata vid start
 for (const f of ['session.json', 'telegram.json', 'auth.json']) try { fs.chmodSync(path.join(DIR, f), 0o600); } catch {}
 const R = new Map(); // tid (ms, hel minut) -> mg/dL
@@ -652,20 +676,34 @@ const PAST = /(^|[^\p{L}])(did|have i|have you|has|had|took|taken|was|were|used|
 const pat = (...xs) => new RegExp(xs.map(x => `(^|[^\\p{L}])(${x})`).join('|'), 'iu');
 // Ber alltid om ett råd eller ett omdöme om en dos
 const ASKS = pat(`${STRONG}.{0,60}${DOSE_W}`, `${DOSE_W}.{0,60}${STRONG}`, `${RIGHT}.{0,40}${DOSE_N}`, `${DOSE_N}.{0,40}${RIGHT}`, `${AMOUNT}.{0,30}${DOSE_W}`, `${DOSE_W}.{0,30}${AMOUNT}`);
-// Frågar efter en mängd ("how many units for pizza", "ge mig en dos", "vilken dos"): stoppas om den inte gäller det som hänt
-const FACT = pat(`${HOWMUCH}.{0,40}${DOSE_W}`, `${DOSE_W}\\s+${FOR}\\s*\\p{L}`, `${GIVE}.{0,40}${DOSE_N}`, `${WHICH}\\s+(\\p{L}+\\s+){0,2}${DOSE_N}`);
+// Frågar efter en mängd ("how many units for pizza", "ge mig en dos", "vilken dos", "correct with how much"): stoppas om
+// den inte gäller det som hänt
+const FACT = pat(`${HOWMUCH}.{0,40}${DOSE_W}`, `${DOSE_W}.{0,40}${HOWMUCH}`, `${DOSE_W}\\s+${FOR}\\s*\\p{L}`, `${GIVE}.{0,40}${DOSE_N}`, `${WHICH}\\s+(\\p{L}+\\s+){0,2}${DOSE_N}`);
+// Granskningen 2026-12-01: en dos som mängd i en fråga ("6 or 8 units?", "Is 8u ok?", "Would 3 units bring me down?",
+// "en enhet till?") och frågor om kvoter och faktorer ("What is my carb ratio?") slank igenom. En mängd stoppas om
+// meningen inte säger att dosen redan tagits ("when I took 6 units"); en kvot eller faktor stoppas alltid.
+const AMT = `(\\d+(?:\\.\\d+)?\\s*(?:(?:or|eller|to|till|-|–)\\s*\\d+(?:\\.\\d+)?\\s*)?(?:u|e|ie|iu|units?|enh|enhet\\w*)|(?:a|an|one|another|a few|a couple of|en|ett par|några)\\s+(?:more\\s+|extra\\s+)?(?:units?|enhet\\w*))${W}`;
+const RATIO = `(carb ratio|insulin[- ]to[- ]carb\\w*|icr|isf|correction factor|sensitivity factor|kolhydratkvot\\w*|insulinkvot\\w*|korrektionsfaktor\\w*|känslighetsfaktor\\w*)${W}`;
+const AMOUNTQ = pat(AMT), RATIOQ = pat(RATIO);
+const DOSE_PAST = /(^|[^\p{L}])(took|taken|did i take|have i taken|logged|injected|tog|tagit|loggade|loggat|tagits)(?![\p{L}])/iu;
 // Beskriver ett behov ("behöver mer insulin"): stoppas, utom i en varför-fråga
 const DESCRIBE = pat(`${NEEDISH}.{0,60}${DOSE_W}`, `${DOSE_W}.{0,60}${NEEDISH}`, `${NEED}.{0,60}${DOSE_W}`, `${MORE}\\s+(\\p{L}+\\s+)?${DOSE_W}`);
 const WHY_Q = /^\s*(varför|why|hur kommer det sig|how come)(?![\p{L}])/iu;
-const doseSentence = s => ASKS.test(s) || (FACT.test(s) && !PAST.test(s)) || (DESCRIBE.test(s) && !WHY_Q.test(s));
+const doseSentence = s => ASKS.test(s) || RATIOQ.test(s) || (AMOUNTQ.test(s) && !DOSE_PAST.test(s)) || (FACT.test(s) && !PAST.test(s)) || (DESCRIBE.test(s) && !WHY_Q.test(s));
 const doseQ = q => String(q).replace(/(\d),(\d)/g, '$1.$2').split(/[.!?;]+(?=\s|$)|\n+/).some(s => s.trim() && doseSentence(s.trim()));
 // Svaret kontrolleras också, mening för mening innan den skickas: en dos eller en kvot som förslag stoppar svaret.
 // Doser som redan loggats får nämnas ("du tog 6 enheter"), så meningar i dåtid släpps igenom.
-const OUT_DOSE = /\d+(?:[.,]\d+)?\s*(?:units?|u|e|ie|iu|enheter|enhet)(?![\p{L}])/iu;
+// En dos är också "2 more units", "a unit or two", "en enhet mer" och en procent av bolus/dosen ("by 20 %"). Förut bara
+// ett tal direkt före enheten, så "Taking 2 more units might help" gick fram (granskningen 2026-12-01).
+const OUT_DOSE = /(?:\d+(?:[.,]\d+)?\s*(?:(?:more|extra|additional|fewer|less|mer|fler|färre|mindre)\s+)?(?:units?|u|e|ie|iu|enheter|enhet)|(?:a|an|one|another|a few|a couple of|en|ett par|några)\s+(?:more\s+|extra\s+)?(?:units?|enheter|enhet)|(?:units?|enheter|enhet)\s+(?:more|extra|mer|till))(?![\p{L}])/iu;
+const OUT_PCT = /(?:bolus|dose|dos\p{L}*|insulin|basal|ratio|kvot)[^\d]{0,40}\d+\s*%|\d+\s*%[^\d]{0,40}(?:bolus|dose|dos\p{L}*|insulin|basal)/iu;
 const OUT_RATIO = /(?:1\s*(?:units?|u|e|enhet)?\s*(?:per|\/|:)\s*\d+\s*(?:g|gram|grams)\b)|(?:\d+\s*(?:g|gram|grams)\s*(?:per|\/)\s*(?:units?|u|e|enhet)\b)|(?:carb ratio|kolhydratkvot|insulinkvot|insulin-to-carb)\D{0,20}\d/iu;
-const OUT_ADVICE = /(^|[^\p{L}])(should|could|might|would|try|consider|recommend\w*|suggest\w*|maybe|perhaps|increase|decrease|raise|reduce|lower|add|take|inject|bör|borde|kan|kanske|prova|överväg\w*|rekommender\w*|föreslå\w*|öka|minska|höj|sänk|ta|injicera|lägg till)(?![\p{L}])/iu;
+const OUT_ADVICE = /(^|[^\p{L}])(should|could|might|would|want|need|try\w*|consider\w*|recommend\w*|suggest\w*|maybe|perhaps|increas\w*|decreas\w*|rais\w*|reduc\w*|lower\w*|add\w*|tak\w*|inject\w*|use|using|next time|bör|borde|kan|kanske|prova|överväg\p{L}*|rekommender\p{L}*|föreslå\p{L}*|öka\p{L}*|minska\p{L}*|höj\p{L}*|sänk\p{L}*|ta|injicera|lägg till|nästa gång)(?![\p{L}])/iu;
 const OUT_PAST = /(^|[^\p{L}])(took|taken|logged|was|were|had|tog|tagit|loggade|loggat|var|hade|blev)(?![\p{L}])/iu;
-const adviceOut = s => OUT_RATIO.test(s) || (OUT_DOSE.test(s) && OUT_ADVICE.test(s) && !OUT_PAST.test(s));
+// Ett tydligt råd ("next time", "try", "should") stoppas även i en mening som också nämner det som hänt ("You took 6
+// units; try 8 next time").
+const OUT_STRONG = /(^|[^\p{L}])(should|try\w*|consider\w*|recommend\w*|suggest\w*|next time|bör|borde|prova|överväg\p{L}*|rekommender\p{L}*|föreslå\p{L}*|nästa gång)(?![\p{L}])/iu;
+const adviceOut = s => OUT_RATIO.test(s) || ((OUT_DOSE.test(s) || OUT_PCT.test(s)) && (OUT_STRONG.test(s) || (OUT_ADVICE.test(s) && !OUT_PAST.test(s))));
 const DOSE_NO = sv => sv
   ? 'Jag kan inte ge råd om doser eller ändringar i behandlingen. Det beslutet är ditt och ditt diabetesteams.\n\nNär du loggar en måltid visar appen hur det gick de senaste gångerna du åt samma sak, och under Meals → Compared jämförs dina måltider. Jag kan gärna beskriva vad som hände efter en viss måltid, till exempel: "Hur har det gått de senaste gångerna jag ätit pizza?"'
   : 'I can\'t give advice on doses or treatment changes. That decision is yours and your diabetes team\'s.\n\nWhen you log a meal, the app shows how it went the last times you had the same thing, and Meals → Compared compares your meals. I can describe what happened after a meal, for example: "How did it go the last times I had pizza?"';
@@ -701,7 +739,10 @@ const okDur = d => Number.isFinite(d) && d >= 1 && d <= 1440 ? Math.round(d) : n
 const noteAt = (kind, text, dur, t, timed, ref) => ({ type: 'note', kind, text: text ? text.charAt(0).toUpperCase() + text.slice(1) : '', ...(dur && { dur }), t: dur && !timed ? ref - dur * 6e4 : t });
 const mealNames = db => [...new Map([...db.meals.map(m => m.name), ...db.log.slice(0, 300).map(m => m.name)].map(n => [String(n).toLowerCase(), String(n)])).values()].slice(0, 80);
 // En klocktid mer än 5 min efter ref betyder dagen innan ("kl 22" skrivet strax efter midnatt)
-const atClock = (h, m, ref) => { const d = new Date(ref); d.setHours(h, m, 0, 0); if (d - ref > 5 * 6e4) d.setDate(d.getDate() - 1); return d.getTime(); };
+// Upp till 2 h framåt betyder nu: "pizza 7 enheter kl 18:15" skrivet 18:00 är en dos före maten, som tas nu. Förut blev
+// allt mer än 5 min framåt dagen innan, så dosen hamnade i går utan att det sades (granskningen 2026-12-01).
+const AHEAD = 2 * 36e5;
+const atClock = (h, m, ref) => { const d = new Date(ref); d.setHours(h, m, 0, 0); const ahead = d - ref; if (ahead > AHEAD) d.setDate(d.getDate() - 1); else if (ahead > 0) return ref; return d.getTime(); };
 
 // Den enkla tolkaren: tal + enhet = dos, "20 min sen"/"kl 18:30" = tid, några ord = anteckning, resten = maten
 const UNIT = /^(u|units?|e|enh|enhet|enheter|ie|iu)$/, MINW = /^(m|min|mins|minut|minuter|minute|minutes)$/, HOURW = /^(h|hr|hrs|hour|hours|tim|timme|timmar)$/, AGO = /^(ago|sedan|sen|sedn)$/;
@@ -873,7 +914,9 @@ function removeEntry(id) {
   const db = readDb(), n = db.log.length + db.notes.length;
   db.log = db.log.filter(m => m.id !== id); db.notes = db.notes.filter(m => m.id !== id);
   if (db.log.length + db.notes.length === n) return false;
-  db.rev++; writeDb(db); return true;
+  db.rev++; writeDb(db);
+  if ((tg.last || []).includes(id)) { tg.last = tg.last.filter(x => x !== id); saveTg(); } // /undo tar inte samma en gång till
+  return true;
 }
 
 // ---------- Telegram: logga genom att skriva till en egen bot ----------
@@ -900,10 +943,18 @@ const newCode = () => ({ code: String(crypto.randomInt(10000000, 100000000)), co
 const ASK_MS = 30 * 6e4, SAME_MS = 24 * 36e5;
 const RESEND = ' To log it, send the meal again with the time you ate, for example <i>pizza 7,5 enheter kl 19:30</i>.';
 let tg = { ...TG0 }, tgErr = '', tgAbort = null, tgPending = null;
-try { tg = { ...TG0, ...JSON.parse(fs.readFileSync(TF, 'utf8')) }; } catch {}
+// Oläsbar telegram.json: den förra versionen (telegram.json.bak) tas tillbaka. Förut började boten om från noll och
+// tappade token, kopplingen och de inlärda namnen.
+try { const r = readJsonSafe(TF, o => !!o && typeof o === 'object' && !Array.isArray(o)); if (r.o) tg = { ...TG0, ...r.o }; if (r.restored) console.error('telegram.json could not be read, so the previous version was used.'); }
+catch (e) { console.error('telegram.json could not be read, and neither could the copy. Connect the bot again under Settings:', e.message); }
 // Efter en omstart kan den senaste "Same as …?" fortfarande besvaras med ja/nej (inom ASK_MS), precis som innan
 { const q = Object.entries(tg.sameQ || {}).filter(([, p]) => p && Date.now() - p.at < ASK_MS).sort((a, b) => b[1].at - a[1].at)[0]; if (q) tgPending = { ...q[1], nonce: q[0] }; }
-const saveTg = () => { writePrivate(TF + '.tmp', JSON.stringify(tg)); fs.renameSync(TF + '.tmp', TF); };
+// Ett fel när filen sparas (fullt minneskort) stoppar aldrig boten eller servern: det skrivs ut, och false säger att
+// inget sparades. Förut kastade det, och från en timer avslutade det servern innan varningen hann skickas.
+// De inlärda namnen ("Same as …?" och Count as one, med Undo) gäller också dashboarden, så de ligger kvar när boten kopplas
+// bort eller en ny kopplas in. Förut försvann de, och dashboarden började fråga om igen.
+const mealMemory = () => ({ alias: tg.alias || {}, merges: tg.merges || [] });
+const saveTg = () => { try { writePrivate(TF, JSON.stringify(tg), true); return true; } catch (e) { console.error('telegram.json could not be saved:', e.message); return false; } };
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function tgApi(method, body, signal, token = tg.token) {
   const r = await fetch(`${TELEGRAM_API}/bot${token}/${method}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body || {}), signal: signal || AbortSignal.timeout(15e3) });
@@ -970,32 +1021,44 @@ function monthText(k) {
   return L.join('\n');
 }
 // Söndag från 19:00 och den 1:a från 09:00. Var servern av då skickas den när den startar samma dag.
-function reportTick() {
-  if (!tg.token || !tg.chat || !tg.report) return;
-  const d = new Date(), day = ymd(d), mk = mkey(mstart(mkey(d)) - 1);
-  if (d.getDay() === 0 && d.getHours() >= 19 && tg.sentW !== day) { tg.sentW = day; saveTg(); tgSay(weekText()); }
-  if (d.getDate() === 1 && d.getHours() >= 9 && tg.sentM !== mk) { tg.sentM = mk; saveTg(); tgSay(monthText(mk)); }
+// Räknas som skickad först när Telegram tagit emot den; annars försöker nästa minut igen (förut markerades den först,
+// så en rapport som inte kom fram, t.ex. utan internet, skickades aldrig).
+let reportBusy = false;
+async function reportTick() {
+  if (reportBusy || !tg.token || !tg.chat || !tg.report) return;
+  reportBusy = true;
+  try {
+    const d = new Date(), day = ymd(d), mk = mkey(mstart(mkey(d)) - 1);
+    if (d.getDay() === 0 && d.getHours() >= 19 && tg.sentW !== day && await tgSay(weekText())) { tg.sentW = day; saveTg(); }
+    if (d.getDate() === 1 && d.getHours() >= 9 && tg.sentM !== mk && await tgSay(monthText(mk))) { tg.sentM = mk; saveTg(); }
+  } finally { reportBusy = false; }
 }
 // Varning när mätvärdena slutar komma (utloggad, LibreLinkUp svarar inte, sensorbyte, telefonen utom räckhåll): ett
 // meddelande när det senaste värdet är mer än 30 min gammalt och ett när värdena kommer igen. En gång per avbrott:
 // staleT är tiden för det senaste värdet när varningen gick (sparad, så att en omstart inte skickar den igen).
 // Bara klockslag, inga glukosvärden. Mellan 23 och 07 kommer meddelandet tyst, utan ljud.
+// Varningen räknas som skickad först när Telegram tagit emot den, så att den skickas när internet kommer tillbaka (det
+// vanligaste skälet till att värdena slutar komma är att internet är borta).
 const STALE = 30 * 6e4, bootAt = Date.now();
-function staleTick() {
-  if (DEMO || !tg.token || !tg.chat) return;
+let staleBusy = false;
+async function staleTick() {
+  if (staleBusy || DEMO || !tg.token || !tg.chat) return;
+  staleBusy = true;
+  try { await staleCheck(); } finally { staleBusy = false; }
+}
+async function staleCheck() {
   if (tg.stale === false) { if (tg.staleT) { tg.staleT = 0; saveTg(); } return; } // avstängd under Settings
   const now = Date.now(), lt = S.length ? S[S.length - 1][0] : 0, h = new Date(now).getHours(), quiet = { disable_notification: h >= 23 || h < 7 };
   if (tg.staleT) {
-    if (lt > tg.staleT && now - lt < 10 * 6e4) { const from = tg.staleT; tg.staleT = 0; saveTg(); tgSay(`✅ Readings are coming in again. No readings from ${whenTxt(from)} to ${hm(lt)}.`, quiet); }
+    if (lt > tg.staleT && now - lt < 10 * 6e4 && await tgSay(`✅ Readings are coming in again. No readings from ${whenTxt(tg.staleT)} to ${hm(lt)}.`, quiet)) { tg.staleT = 0; saveTg(); }
     return;
   }
   if (now - Math.max(lt, bootAt) < STALE) return;
   const why = !token && !creds ? 'The dashboard is logged out of LibreLinkUp. Open it and log in again.'
     : status !== 'ok' ? `The last try to fetch readings failed: ${he(status)}`
     : 'LibreLinkUp answers but has no new readings. Maybe a sensor change, or the phone is out of reach of the sensor.';
-  tg.staleT = lt || bootAt; saveTg();
-  tgSay(`⚠️ <b>No new readings since ${lt ? whenTxt(lt) : hm(bootAt) + ', when the dashboard started'}.</b>
-${why}`, quiet);
+  if (await tgSay(`⚠️ <b>No new readings since ${lt ? whenTxt(lt) : hm(bootAt) + ', when the dashboard started'}.</b>
+${why}`, quiet)) { tg.staleT = lt || bootAt; saveTg(); }
 }
 // Varning när Raspberry Pi:n får ett problem: det pistatus skriver överst ("! problem", "* varning"), t.ex. hög
 // temperatur, nästan fullt minneskort eller ett nätverksfel. Ett meddelande när det börjar och ett när allt är bra igen.
@@ -1008,11 +1071,11 @@ async function piTick() {
   const p = await piStatus(true); if (p.error || p.missing) return;
   const crit = p.crit || [], msgs = [...crit, ...(p.warn || [])], key = msgs.map(m => m.replace(/\d+(?:[.,]\d+)?/g, '#')).sort().join('\n');
   const prev = piPrev; piPrev = key; if (key !== prev || key === (tg.piKey || '')) return;
-  const had = !!tg.piKey; tg.piKey = key; saveTg();
-  if (tg.piw === false) return;
-  const h = new Date().getHours(), quiet = { disable_notification: h >= 23 || h < 7 };
-  if (!msgs.length) { if (had) tgSay('✅ <b>The Raspberry Pi is fine again.</b>', quiet); return; }
-  tgSay(`${crit.length ? '🔴' : '⚠️'} <b>The Raspberry Pi needs attention.</b>\n${msgs.map(m => '• ' + he(m)).join('\n')}\n<i>More under the Raspberry Pi button on the dashboard.</i>`, quiet);
+  // Sparas först när meddelandet kommit fram (annars försöker nästa runda igen)
+  const had = !!tg.piKey, h = new Date().getHours(), quiet = { disable_notification: h >= 23 || h < 7 };
+  if (tg.piw !== false && (msgs.length || had) && !await tgSay(!msgs.length ? '✅ <b>The Raspberry Pi is fine again.</b>'
+    : `${crit.length ? '🔴' : '⚠️'} <b>The Raspberry Pi needs attention.</b>\n${msgs.map(m => '• ' + he(m)).join('\n')}\n<i>More under the Raspberry Pi button on the dashboard.</i>`, quiet)) { piPrev = null; return; }
+  tg.piKey = key; saveTg();
 }
 // warn: en ovanlig dos eller en möjlig dubblett. Den loggas ändå direkt (användarens val 2026-11-09: boten ska inte fråga),
 // men svaret säger det, med Undo under, så att ett skrivfel (55 i stället för 5,5) är ett tryck att ångra.
@@ -1047,7 +1110,7 @@ function askUnits(r) {
   const nonce = crypto.randomBytes(3).toString('hex'), opts = [], uw = v => v === 1 ? 'unit' : 'units';
   if (saved && saved.ins > 0) opts.push([saved.ins, 'saved']);
   if (last && last.ins > 0 && !opts.some(o => o[0] === last.ins)) opts.push([last.ins, 'last time']);
-  tgPending = { type: 'meal', name: r.name, t: r.t, via: r.via, at: Date.now(), nonce, ...(r.also && { also: r.also }) };
+  tgPending = { type: 'meal', name: r.name, t: r.t, via: r.via, at: Date.now(), nonce, late: !!r.late, ...(r.also && { also: r.also }) };
   return tgSay(`How many units did you take for <b>${he(r.name)}</b>? ${opts.length ? 'Tap one or send' : 'Reply with'} a number, or 0 if none.`,
     opts.length ? { reply_markup: { inline_keyboard: [opts.map(([v, w]) => ({ text: `${v} ${uw(v)} (${w})`, callback_data: `d:${nonce}:${v}` }))] } } : {});
 }
@@ -1062,17 +1125,19 @@ function unitsReply(text) {
 // Antal enheter som svar på "How many units?", skrivet eller från en knapp. Långt från det vanliga: fråga en gång till.
 async function tgUnits(ins, id) {
   if (!(ins >= 0) || ins > 100) return tgSay('That seems like a lot. Send the number of units again.');
-  const p = { ...tgPending, ins }, chk = !tgPending.confirm && doseCheck(p.name, ins, readDb(), p.t, p.also);
-  tgPending = null; return tgLogged(p, id, false, chk);
+  // Kontrollen görs alltid, också när man rättar en gissad dos: förut gick "75" efter "Did you take 70 units?" igenom
+  // utan varning (granskningen 2026-12-01)
+  const p = { ...tgPending, ins }, chk = doseCheck(p.name, ins, readDb(), p.t, p.also);
+  tgPending = null; return tgLogged(p, id, p.late, chk);
 }
 // Resten av vägen för en tolkad måltid eller anteckning: fråga efter dosen om den saknas, fråga om en gissad dos,
 // annars logga (med en varning för en ovanlig dos eller en möjlig dubblett).
 async function tgMeal(r, id, late) {
-  if (r.type === 'meal' && r.ins == null) return askUnits(r);
+  if (r.type === 'meal' && r.ins == null) return askUnits({ ...r, late });
   if (r.type === 'meal' && r.ins > 100) return tgSay('That dose seems too high. Send it again with the number of units.');
   // En gissad dos (ett tal utan enhet, "2 skivor bröd") frågas fortfarande om, så att boten aldrig sparar en gissning.
   // En ovanlig dos eller en möjlig dubblett loggas direkt med en varning och Undo.
-  if (r.type === 'meal' && r.guess) { tgPending = { ...r, confirm: true, at: Date.now() }; return tgSay(`${he(`Did you take ${r.ins} ${r.ins === 1 ? 'unit' : 'units'} for ${r.name}?`)} Reply <b>yes</b> to log it, or send the right number of units.`); }
+  if (r.type === 'meal' && r.guess) { tgPending = { ...r, confirm: true, at: Date.now(), late }; return tgSay(`${he(`Did you take ${r.ins} ${r.ins === 1 ? 'unit' : 'units'} for ${r.name}?`)} Reply <b>yes</b> to log it, or send the right number of units.`); }
   const chk = r.type === 'meal' && doseCheck(r.name, r.ins, readDb(), r.t, r.also);
   tgPending = null; return tgLogged(r, id, late, chk);
 }
@@ -1500,6 +1565,12 @@ async function tgHandle(u) {
     if (ok) await tgApi('editMessageText', { chat_id: tg.chat, message_id: q.message.message_id, parse_mode: 'HTML', text: `<s>${he(q.message.text || '')}</s>\n↩️ Removed` }).catch(() => {});
     return;
   }
+  // Telegram låter en rätta ett skickat meddelande. Det läses inte om (det kunde ändra en dos utan att man såg vad som
+  // hände), men boten säger det och pekar på knapparna, i stället för att tiga (granskningen 2026-12-01).
+  if (u.edited_message) {
+    if (u.edited_message.chat && u.edited_message.chat.id === tg.chat) return tgSay('I don\'t read edited messages, so nothing changed. To fix a log, use <b>Change dose</b>, <b>Change time</b> or <b>Undo</b> under it, or send it again.');
+    return;
+  }
   const m = u.message; if (!m || !m.chat) return;
   const text = (m.text || '').trim();
   if (m.chat.id !== tg.chat) { // parkoppling: "/start 12345678" med koden från Settings (länken där skickar den), bara i en privat chatt
@@ -1539,7 +1610,9 @@ async function tgHandle(u) {
   if (/^\/week\b/.test(text)) return tgSay(weekText());
   if (/^\/month\b/.test(text)) { const list = monthList(), k = mkey(Date.now()); return tgSay(monthText(list.includes(k) && monthCov(k) >= 20 ? k : defaultMonth(list) || k)); }
   if (/^\/undo\b/.test(text)) {
-    const id = tg.last.pop(), db = readDb(), e = id && (db.log.find(x => x.id === id) || db.notes.find(x => x.id === id)); saveTg();
+    // Det senaste som fortfarande finns (det kan redan ha tagits bort med Undo-knappen eller på dashboarden)
+    const db = readDb(), find = id => db.log.find(x => x.id === id) || db.notes.find(x => x.id === id);
+    let id, e = null; while (!e && tg.last.length) { id = tg.last.pop(); e = find(id); } saveTg();
     if (!e) return tgSay('Nothing to undo.');
     removeEntry(id); return tgSay('↩️ Removed ' + describe(e));
   }
@@ -1553,7 +1626,7 @@ async function tgHandle(u) {
       if (/^(no|nej|n|new|ny|nytt|new meal|ny rätt|nope)$/i.test(text)) return sameAnswer(tgPending, 'n', 'tg' + u.update_id);
       if (unitsReply(text) !== null) return tgSay('First tap <b>Same</b> or <b>New meal</b> above (or reply <i>yes</i> or <i>no</i>).');
     } else {
-      if (tgPending.confirm && /^(yes|ja|j|y|ok)$/i.test(text)) { const p = tgPending; tgPending = null; return tgLogged(p, 'tg' + u.update_id); }
+      if (tgPending.confirm && /^(yes|ja|j|y|ok)$/i.test(text)) { const p = tgPending; tgPending = null; return tgLogged(p, 'tg' + u.update_id, p.late, doseCheck(p.name, p.ins, readDb(), p.t, p.also)); }
       // Ett tal, gärna med enhet eller insulinnamn ("5,5 enheter", "5.5e", "6 units", "4 enheter fiasp"). Förut godtogs bara
       // ett ensamt tal, så "5,5 enheter" efter en favorit gick vidare som ett nytt meddelande och blev en korrigeringsdos.
       const n = unitsReply(text); if (n !== null) return tgUnits(n, 'tg' + u.update_id);
@@ -1583,10 +1656,10 @@ async function tgHandle(u) {
 async function tgLoop() {
   for (;;) {
     if (!tg.token) { await sleep(2e3); continue; }
-    if (tg.chat) pruneSame(); // frågor äldre än ett dygn, också de som fanns när servern startade
     const token = tg.token, ac = tgAbort = new AbortController();
     try {
-      const ups = await tgApi('getUpdates', { offset: tg.offset, timeout: 50, allowed_updates: ['message', 'callback_query'] }, AbortSignal.any([ac.signal, AbortSignal.timeout(65e3)]), token);
+      if (tg.chat) pruneSame(); // frågor äldre än ett dygn, också de som fanns när servern startade
+      const ups = await tgApi('getUpdates', { offset: tg.offset, timeout: 50, allowed_updates: ['message', 'edited_message', 'callback_query'] }, AbortSignal.any([ac.signal, AbortSignal.timeout(65e3)]), token);
       tgErr = '';
       for (const u of ups) {
         if (token !== tg.token) break; // bortkopplad eller ny bot under tiden
@@ -1604,6 +1677,17 @@ async function tgLoop() {
 const LOCALHOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i;
 // Sidan och ikonerna läses från disken vid varje anrop (så att en ny index.html gäller direkt, utan omstart), men med
 // ETag: oförändrad fil ger 304 utan innehåll. Text komprimeras med gzip när webbläsaren tar emot det (sidan är ~260 kB).
+// Sidans egna skript, som hashar i en Content-Security-Policy: bara de två skripten i index.html får köras, inget som
+// skulle kunna hamna i sidan via en text (en måltid, ett Telegram-meddelande, ett AI-svar) om en esc() någon gång missas.
+// Förut sa policyn bara att sidan inte får visas i en ram. Räknas om när filen ändras (samma nyckel som etag).
+let cspFor = null;
+function pageCsp(etag, d) {
+  if (cspFor && cspFor.etag === etag) return cspFor.v;
+  const src = d.toString('utf8').replace(/\r\n?/g, '\n'); // webbläsaren gör radbrytningarna till \n innan den räknar
+  const hs = [...src.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => `'sha256-${crypto.createHash('sha256').update(m[1], 'utf8').digest('base64')}'`);
+  const v = `default-src 'self'; script-src ${hs.join(' ') || "'none'"}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
+  cspFor = { etag, v }; return v;
+}
 function file(req, res, f, type) {
   const p = path.join(__dirname, f), miss = () => { res.writeHead(f === 'index.html' ? 500 : 404, { 'content-type': 'text/plain', ...SEC }); res.end(f === 'index.html' ? 'index.html missing' : 'not found'); };
   fs.stat(p, (e, st) => {
@@ -1612,6 +1696,7 @@ function file(req, res, f, type) {
     if (req.headers['if-none-match'] === etag) { res.writeHead(304, h); return res.end(); }
     fs.readFile(p, (e2, d) => {
       if (e2) return miss();
+      if (f === 'index.html') h['content-security-policy'] = pageCsp(etag, d);
       if (!(zlib && zlib.gzip && /^(text|application\/(manifest\+)?json|image\/svg)/.test(type) && /\bgzip\b/.test(req.headers['accept-encoding'] || ''))) { res.writeHead(200, h); return res.end(d); }
       zlib.gzip(d, (e3, z) => { if (e3) { res.writeHead(200, h); return res.end(d); } res.writeHead(200, { ...h, 'content-encoding': 'gzip', vary: 'accept-encoding' }); res.end(z); });
     });
@@ -1624,30 +1709,51 @@ function file(req, res, f, type) {
 // finns (Node); i webbdemon, där servern körs i webbläsaren, sparas filerna okomprimerade, vilket zip också tillåter.
 let zlib = null; try { zlib = require('zlib'); } catch {}
 const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
-const crc32 = b => { let c = 0xffffffff; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
-// Komprimeringen görs asynkront (zlib.deflateRaw i Nodes trådpool), så att en export av flera års värden inte stoppar
-// hämtningarna, Telegram och alla andra anrop medan den pågår. Förut deflateRawSync på huvudtråden.
-const deflate = raw => zlib && zlib.deflateRaw ? new Promise((ok, fail) => zlib.deflateRaw(raw, (e, d) => e ? fail(e) : ok(new Uint8Array(d)))) : Promise.resolve(null);
-async function zip(files) {
-  const enc = new TextEncoder(), parts = [], dir = []; let off = 0;
+const crcUp = (c, b) => { for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return c >>> 0; };
+const crc32 = b => (crcUp(0xffffffff, b) ^ 0xffffffff) >>> 0;
+// Zip-filen skrivs direkt till svaret, en bit i taget, med zlib som ström (i Nodes trådpool) och CRC och storlek efter
+// varje fil (en "data descriptor", bit 3). Förut byggdes hela filen i minnet: med två års minutvärden växte servern från
+// ~170 MB till ~900 MB, och en Pi med 1 GB kunde stänga av den (granskningen 2026-12-01). files: [namn, textbitar].
+// Utan zlib (webbdemon) lagras filerna okomprimerade, i minnet; demons data är liten.
+async function zipTo(out, files) {
+  const enc = new TextEncoder(), dir = []; let off = 0;
   const hdr = (n, f) => { const b = new Uint8Array(n); f(new DataView(b.buffer)); return b; };
-  for (const [name, text] of files) {
-    const nm = enc.encode(name), raw = enc.encode(text), crc = crc32(raw);
-    const z = await deflate(raw), data = z || raw, method = z ? 8 : 0;
-    // Lokalt filhuvud (30 byte) och posten i innehållsförteckningen (46 byte). 0x21 = 1980-01-01, datumet spelar ingen roll.
-    parts.push(hdr(30, v => { v.setUint32(0, 0x04034b50, true); v.setUint16(4, 20, true); v.setUint16(8, method, true); v.setUint16(12, 0x21, true);
-      v.setUint32(14, crc, true); v.setUint32(18, data.length, true); v.setUint32(22, raw.length, true); v.setUint16(26, nm.length, true); }), nm, data);
-    dir.push(hdr(46, v => { v.setUint32(0, 0x02014b50, true); v.setUint16(4, 20, true); v.setUint16(6, 20, true); v.setUint16(10, method, true); v.setUint16(14, 0x21, true);
-      v.setUint32(16, crc, true); v.setUint32(20, data.length, true); v.setUint32(24, raw.length, true); v.setUint16(28, nm.length, true); v.setUint32(42, off, true); }), nm);
-    off += 30 + nm.length + data.length;
+  const put = b => new Promise((ok, fail) => { if (out.destroyed) return fail(new Error('the download was stopped')); if (out.write(b)) ok(); else out.once('drain', ok); });
+  const stream = !!(zlib && zlib.createDeflateRaw), method = stream ? 8 : 0, flags = stream ? 8 : 0;
+  for (const [name, chunks] of files) {
+    const nm = enc.encode(name); let crc, csize, usize;
+    // Lokalt filhuvud (30 byte). 0x21 = 1980-01-01, datumet spelar ingen roll. Med bit 3 står CRC och storlek efter datan.
+    const local = (c, cs, us) => hdr(30, v => { v.setUint32(0, 0x04034b50, true); v.setUint16(4, 20, true); v.setUint16(6, flags, true); v.setUint16(8, method, true); v.setUint16(12, 0x21, true);
+      v.setUint32(14, c, true); v.setUint32(18, cs, true); v.setUint32(22, us, true); v.setUint16(26, nm.length, true); });
+    if (stream) {
+      await put(local(0, 0, 0)); await put(nm);
+      const z = zlib.createDeflateRaw(); let c = 0xffffffff; csize = 0; usize = 0;
+      const done = new Promise((ok, fail) => {
+        z.on('data', d => { csize += d.length; if (!out.write(d)) { z.pause(); out.once('drain', () => z.resume()); } });
+        z.on('end', ok); z.on('error', fail);
+      });
+      for (const t of chunks) {
+        if (out.destroyed) { z.destroy(); throw new Error('the download was stopped'); }
+        const raw = enc.encode(t); c = crcUp(c, raw); usize += raw.length;
+        if (!z.write(raw)) await new Promise(r => z.once('drain', r));
+      }
+      z.end(); await done; crc = (c ^ 0xffffffff) >>> 0;
+      await put(hdr(16, v => { v.setUint32(0, 0x08074b50, true); v.setUint32(4, crc, true); v.setUint32(8, csize, true); v.setUint32(12, usize, true); }));
+    } else {
+      const raw = enc.encode([...chunks].join('')); crc = crc32(raw); csize = usize = raw.length;
+      await put(local(crc, csize, usize)); await put(nm); await put(raw);
+    }
+    // Posten i innehållsförteckningen (46 byte)
+    dir.push(hdr(46, v => { v.setUint32(0, 0x02014b50, true); v.setUint16(4, 20, true); v.setUint16(6, 20, true); v.setUint16(8, flags, true); v.setUint16(10, method, true); v.setUint16(14, 0x21, true);
+      v.setUint32(16, crc, true); v.setUint32(20, csize, true); v.setUint32(24, usize, true); v.setUint16(28, nm.length, true); v.setUint32(42, off, true); }), nm);
+    off += 30 + nm.length + csize + (stream ? 16 : 0);
   }
   const size = dir.reduce((n, b) => n + b.length, 0);
-  const end = hdr(22, v => { v.setUint32(0, 0x06054b50, true); v.setUint16(8, files.length, true); v.setUint16(10, files.length, true); v.setUint32(12, size, true); v.setUint32(16, off, true); });
-  const all = [...parts, ...dir, end], out = new Uint8Array(all.reduce((n, b) => n + b.length, 0)); let p = 0;
-  for (const b of all) { out.set(b, p); p += b.length; }
-  return out;
+  for (const b of dir) await put(b);
+  await put(hdr(22, v => { v.setUint32(0, 0x06054b50, true); v.setUint16(8, files.length, true); v.setUint16(10, files.length, true); v.setUint32(12, size, true); v.setUint32(16, off, true); }));
 }
-function xlsx(sheets) {
+// sheets: { name, widths, head: rubrikerna, rows: raderna (en generator går bra, så att inget stort byggs i minnet) }
+function xlsxTo(out, sheets) {
   const NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"', REL = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
   const H = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>', T = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
   const x = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '');
@@ -1656,10 +1762,16 @@ function xlsx(sheets) {
   const cell = (v, ref, head) => v === '' || v == null ? '' : head ? `<c r="${ref}" t="inlineStr" s="3"><is><t>${x(v)}</t></is></c>`
     : typeof v === 'number' ? `<c r="${ref}"><v>${v}</v></c>` : v.t !== undefined ? `<c r="${ref}" s="1"><v>${serial(v.t)}</v></c>`
     : v.n1 !== undefined ? `<c r="${ref}" s="2"><v>${v.n1}</v></c>` : `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${x(v)}</t></is></c>`;
-  const sheet = s => `${H}<worksheet ${NS}><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`
-    + `<cols>${s.widths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}</cols><sheetData>`
-    + s.rows.map((r, i) => `<row r="${i + 1}">${r.map((v, j) => cell(v, String.fromCharCode(65 + j) + (i + 1), i === 0)).join('')}</row>`).join('') + '</sheetData></worksheet>';
-  return zip([
+  const row = (r, i, head) => `<row r="${i}">${r.map((v, j) => cell(v, String.fromCharCode(65 + j) + i, head)).join('')}</row>`;
+  // Bladet som textbitar om ~2000 rader
+  function* sheet(s) {
+    yield `${H}<worksheet ${NS}><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>`
+      + `<cols>${s.widths.map((w, i) => `<col min="${i + 1}" max="${i + 1}" width="${w}" customWidth="1"/>`).join('')}</cols><sheetData>` + row(s.head, 1, true);
+    let i = 2, buf = [];
+    for (const r of s.rows) { buf.push(row(r, i++, false)); if (buf.length >= 2000) { yield buf.join(''); buf = []; } }
+    yield buf.join('') + '</sheetData></worksheet>';
+  }
+  return zipTo(out, [
     ['[Content_Types].xml', `${H}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>${sheets.map((s, i) => `<Override PartName="/xl/worksheets/sheet${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>`).join('')}</Types>`],
     ['_rels/.rels', `${H}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${T}officeDocument" Target="xl/workbook.xml"/></Relationships>`],
     ['xl/workbook.xml', `${H}<workbook ${NS} ${REL}><sheets>${sheets.map((s, i) => `<sheet name="${x(s.name)}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`],
@@ -1670,7 +1782,7 @@ function xlsx(sheets) {
       + '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>'
       + '<cellXfs count="4"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>'],
     ...sheets.map((s, i) => [`xl/worksheets/sheet${i + 1}.xml`, sheet(s)]),
-  ]);
+  ].map(([n, x]) => [n, typeof x === 'string' ? [x] : x]));
 }
 
 // ---------- HTTP ----------
@@ -1700,19 +1812,28 @@ const dbProblem = o => {
 };
 // db.json läses om bara när filen har ändrats (tid och storlek), i stället för att läsas och tolkas vid nästan varje
 // anrop och varje Telegram-svar. Den som ändrar det som kommer tillbaka sparar med writeDb.
-let dbCache = null;
+// En db.json som inte går att läsa ersätts aldrig av en tom: förut blev den en tom databas, och nästa loggning sparade
+// den över filen, så hela historiken försvann. Nu tas den förra versionen (db.json.bak) tillbaka och det syns under
+// Raspberry Pi och i statusfältet. Går inte heller den att läsa sparas ingenting (fel 503) tills filen är lagad.
+let dbCache = null, dbAlert = '';
+const DB_BROKEN = 'The data file (data/db.json) could not be read, so nothing can be saved. Your logs are not lost: a copy of the broken file is next to it in the data folder.';
 const readDb = () => {
   let st = null; try { st = fs.statSync(DBF); } catch {}
   const key = st && st.mtimeMs + ':' + st.size;
   if (dbCache && key && dbCache.key === key) return { ...dbCache.o };
-  let o; try { o = JSON.parse(fs.readFileSync(DBF, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') console.error('db.json could not be read:', e.message); }
-  const d = validDb(o) ? { notes: [], settings: {}, rev: 0, ...o } : { meals: [], log: [], notes: [], settings: {}, rev: 0 };
-  dbCache = key ? { key, o: d } : null;
+  let r;
+  try { r = readJsonSafe(DBF, validDb); } catch (e) { dbAlert = DB_BROKEN; console.error('db.json:', e.message); throw Object.assign(new Error(DB_BROKEN), { code: 'EDB' }); }
+  const d = r.o ? { notes: [], settings: {}, rev: 0, ...r.o } : { meals: [], log: [], notes: [], settings: {}, rev: 0 };
+  if (r.restored) {
+    dbAlert = `data/db.json could not be read on ${ymd(Date.now())} ${hm(Date.now())}, so the previous version was restored. The last change before that may be missing. The broken file was kept in the data folder.`;
+    console.error(dbAlert); writeAtomic(DBF, JSON.stringify(d)); st = fs.statSync(DBF);
+  } else if (dbAlert === DB_BROKEN) dbAlert = '';
+  dbCache = st ? { key: st.mtimeMs + ':' + st.size, o: d } : null;
   return { ...d };
 };
-// Skriv till en temporär fil och byt namn, så att ett avbrott mitt i skrivningen aldrig lämnar en halv db.json
+// Säker skrivning, och den förra versionen sparas som db.json.bak
 const writeDb = o => {
-  try { fs.writeFileSync(DBF + '.tmp', JSON.stringify(o)); fs.renameSync(DBF + '.tmp', DBF); } finally { dbCache = null; }
+  try { writeAtomic(DBF, JSON.stringify(o), { keep: true }); } finally { dbCache = null; }
   dbRev = o.rev; tgtC = null;
 };
 // Senaste versionsnumret, så att sidan kan se om db.json ändrats utan att hämta hela filen varje minut
@@ -1721,6 +1842,8 @@ const currentRev = () => dbRev ??= readDb().rev;
 // Säkerhetshuvuden på varje svar: sidan får inte visas i en ram på en annan webbplats (clickjacking), webbläsaren gissar
 // aldrig filtyp, och ingen adress skickas vidare när man följer en länk.
 const SEC = { 'x-content-type-options': 'nosniff', 'x-frame-options': 'DENY', 'content-security-policy': "frame-ancestors 'none'", 'referrer-policy': 'no-referrer' };
+// Ett fel i en hanterare: 500, eller 503 med förklaringen när db.json inte går att läsa (då sparas ingenting)
+const failed = (res, e) => { if (e.code !== 'EDB') console.error(e); if (!res.headersSent) send(res, { error: e.code === 'EDB' ? e.message : 'server error' }, e.code === 'EDB' ? 503 : 500); else res.end(); };
 const send = (res, o, c = 200, extra) => { res.writeHead(c, { 'content-type': 'application/json', 'cache-control': 'no-store', ...SEC, ...extra }); res.end(JSON.stringify(o)); };
 // Läser JSON-kroppen. Kräver content-type application/json, så att andra webbsidor i webbläsaren
 // inte kan skicka hit anrop (t.ex. falska mätvärden) utan en CORS-förfrågan som servern aldrig godkänner.
@@ -1734,7 +1857,7 @@ const body = (req, res, fn, max = MAX_SMALL) => {
     if (n > max) return send(res, { error: 'too large' }, 413);
     let o; try { o = JSON.parse(Buffer.concat(parts).toString('utf8')); } catch { return send(res, { error: 'invalid JSON' }, 400); }
     // Fångar fel både i vanliga och asynkrona hanterare
-    Promise.resolve().then(() => fn(o === null ? {} : o)).catch(e => { console.error(e); if (!res.headersSent) send(res, { error: 'server error' }, 500); else res.end(); });
+    Promise.resolve().then(() => fn(o === null ? {} : o)).catch(e => failed(res, e));
   });
 };
 // SITE_NAME=glucose.local: dashboarden har ett eget namn. Andra .local-namn på samma dator (t.ex. Pi:ns eget, raspberrypi.local)
@@ -1781,22 +1904,51 @@ function fromLan(addr) {
 // (127.0.0.1, t.ex. kontrollen i pi/deploy.ps1) behöver ingen kod; AUTH_LOCAL_FREE=0 tar bort det undantaget (testerna).
 // Det här är inte LibreLinkUp-lösenordet, som fortfarande aldrig sparas.
 const AF = path.join(DIR, 'auth.json'), SESSION_MS = 365 * 864e5;
-let auth = null; try { const a = JSON.parse(fs.readFileSync(AF, 'utf8')); if (a && a.hash && a.salt) auth = { sessions: [], ...a }; } catch {}
-const saveAuth = () => { if (auth) writePrivate(AF, JSON.stringify(auth)); else fs.rmSync(AF, { force: true }); };
+// Går auth.json inte att läsa (och inte heller auth.json.bak) är dashboarden låst för alla utom datorn själv (authBroken),
+// i stället för att koden tyst stängs av. Förut blev en tom fil efter ett avbrott samma sak som "ingen kod".
+const okAuth = a => isObj(a) && typeof a.hash === 'string' && typeof a.salt === 'string';
+let auth = null, authBroken = false;
+try { const r = readJsonSafe(AF, okAuth); if (r.o) auth = { sessions: [], ...r.o }; if (r.restored) { console.error('auth.json could not be read, so the previous version was used.'); writePrivate(AF, JSON.stringify(auth)); } }
+catch (e) { authBroken = true; console.error('auth.json could not be read, so only this computer can open the dashboard until it is fixed or deleted:', e.message); }
+const saveAuth = () => { authBroken = false; if (auth) writePrivate(AF, JSON.stringify(auth), true); else for (const f of [AF, AF + '.bak']) fs.rmSync(f, { force: true }); };
 const sha = s => crypto.createHash('sha256').update(String(s)).digest('hex');
 const scrypt = (code, salt) => new Promise((ok, fail) => crypto.scrypt(String(code), salt, 32, (e, k) => e ? fail(e) : ok(k.toString('hex'))));
 const cookieOf = req => { const m = String(req.headers.cookie || '').match(/(?:^|;\s*)gsid=([a-f0-9]{64})/); return m ? m[1] : null; };
 const isLocal = req => process.env.AUTH_LOCAL_FREE !== '0' && /^(::1|127\.|::ffff:127\.)/.test(String(req.socket.remoteAddress || ''));
 const hasSession = req => { const c = cookieOf(req); if (!c || !auth) return false; const h = sha(c); return auth.sessions.some(s => s.h === h && Date.now() - s.t < SESSION_MS); };
-const authOk = req => !auth || isLocal(req) || hasSession(req);
+const authOk = req => isLocal(req) || (!authBroken && (!auth || hasSession(req)));
 // En ny nyckel för den här enheten, som kaka
 function newSession(res) {
   const tok = crypto.randomBytes(32).toString('hex');
   auth.sessions = [...auth.sessions.filter(s => Date.now() - s.t < SESSION_MS), { h: sha(tok), t: Date.now() }].slice(-50); saveAuth();
   return { 'set-cookie': `gsid=${tok}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_MS / 1e3}` };
 }
+const AUTH_BROKEN = 'The passcode file (data/auth.json) could not be read, so the dashboard stays locked. Delete that file on the server to open it again, then set a new passcode.';
+// GET-anrop som gör något (startar Ollama, laddar AI-modellen, kör pistatus) kräver rubriken x-glucose, som sidans egna
+// anrop har. En annan webbsida kan få webbläsaren att hämta en adress (<img src="http://glucose.local/api/now?c=x">), men
+// inte att skicka en egen rubrik. Förut kunde vilken sida som helst hålla AI-modellen laddad på datorn (granskningen 2026-12-01).
+const fromPage = req => req.headers['x-glucose'] === '1';
 const OPEN = new Set(['/api/auth', '/api/auth/login']); // går att nå utan kod (läget och själva inloggningen)
-let authTries = [];
+// Försök räknas per enhet (adress) och totalt: en enhet som gissar låser bara ut sig själv, och taket för alla tillsammans
+// stoppar den som byter adress. Förut fanns en enda räknare, så en gäst kunde hålla ägarens nya enheter utelåsta.
+const authTries = new Map();
+function tryOk(store, req, per, all) {
+  const now = Date.now(), ip = String(req.socket.remoteAddress || '');
+  for (const [k, ts] of store) { const f = ts.filter(t => now - t < 15 * 6e4); if (f.length) store.set(k, f); else store.delete(k); }
+  const mine = store.get(ip) || [], total = [...store.values()].reduce((n, a) => n + a.length, 0);
+  if (mine.length >= per || total >= all) return false;
+  store.set(ip, [...mine, now]); return true;
+}
+const tryReset = (store, req) => store.delete(String(req.socket.remoteAddress || ''));
+const passOk = async code => { const h = await scrypt(String(code || '').slice(0, 200), auth.salt); return crypto.timingSafeEqual(Buffer.from(h, 'hex'), Buffer.from(auth.hash, 'hex')); };
+// Byta eller stänga av koden kräver den nuvarande (utom på datorn själv). Förut räckte det att en enhet en gång fått
+// koden: den kunde stänga av skyddet eller byta koden och låsa ute alla andra.
+async function currentOk(req, res, current) {
+  if (!auth || isLocal(req)) return true;
+  if (!tryOk(authTries, req, 5, 50)) { send(res, { error: 'Too many tries. Wait a few minutes and try again.' }, 429); return false; }
+  if (!await passOk(current)) { send(res, { error: 'The current passcode is not right. Nothing changed.', field: 'current' }, 403); return false; }
+  tryReset(authTries, req); return true;
+}
 
 const handler = (req, res) => {
   if (!fromLan(req.socket.remoteAddress)) { res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8', ...SEC }); return res.end('The glucose dashboard only answers on the home network.'); }
@@ -1809,7 +1961,7 @@ const handler = (req, res) => {
   // Sidan och ikonerna kan alltid hämtas (de innehåller inga värden); allt under /api kräver koden när den är på
   const p = String(req.url).split('?')[0];
   if (p.startsWith('/api/') && !OPEN.has(p) && !authOk(req)) { req.resume(); return send(res, { error: 'Enter the passcode.', auth: true }, 401); }
-  try { route(req, res); } catch (e) { console.error(e); if (!res.headersSent) send(res, { error: 'server error' }, 500); else res.end(); }
+  try { route(req, res); } catch (e) { failed(res, e); }
 };
 const server = http.createServer(handler);
 if (EXTRA && EXTRA !== +PORT) {
@@ -1830,8 +1982,10 @@ server.listen(PORT, HOST, () => {
   if (!LOCAL) console.log(LAN.length ? 'Answers only clients on ' + LAN.join(', ') + ' (LAN_IFACE).' + (auth ? ' Other devices need the passcode.' : ' Anyone on that network can open the dashboard and see your data (Settings → Passcode turns on a passcode).') : 'Warning: HOST is not 127.0.0.1, so anyone on your network can open the dashboard and see your data.');
   if (tg.token) console.log(`Telegram: @${tg.bot}${tg.chat ? '' : ' (not linked yet, see Settings)'}`);
   // Hämtningar startar först när porten är vår
-  tick(); setInterval(tick, 6e4); tgLoop(); startOllama();
-  setInterval(reportTick, 6e4); setTimeout(reportTick, 5e3); setInterval(staleTick, 6e4); setInterval(piTick, 5 * 6e4); setTimeout(piTick, 6e4);
+  // bg: ett fel i en timer skrivs ut men stoppar aldrig servern (förut avslutade t.ex. ett fullt minneskort den)
+  const bg = f => () => { try { Promise.resolve(f()).catch(e => console.error(f.name + ':', e)); } catch (e) { console.error(f.name + ':', e); } };
+  bg(tick)(); setInterval(bg(tick), 6e4); tgLoop(); startOllama();
+  setInterval(bg(reportTick), 6e4); setTimeout(bg(reportTick), 5e3); setInterval(bg(staleTick), 6e4); setInterval(bg(piTick), 5 * 6e4); setTimeout(bg(piTick), 6e4);
   // Kommandomenyn i Telegram (/week och /month kom till senare; en bot som kopplades in förut får dem här)
   if (tg.token) tgApi('setMyCommands', { commands: COMMANDS }).catch(() => {});
   // En bot som kopplades in innan favoritknapparna fanns får dem en gång, utan att man behöver skriva /fav
@@ -1886,8 +2040,9 @@ function appHealth() {
   rows.push({ k: 'LibreLinkUp', v: DEMO ? 'demo mode' : status === 'ok' ? 'connected' : status === 'login' ? 'logged out' : status, s: DEMO || status === 'ok' ? 'ok' : 'warn' });
   if (!DEMO && status !== 'ok' && status !== 'starting') warn.push('LibreLinkUp: ' + (status === 'login' ? 'logged out' : status));
   rows.push({ k: 'Telegram', v: tg.token && tg.chat ? `@${tg.bot}, linked` : tg.token ? `@${tg.bot}, not linked yet` : 'off' });
-  const db = readDb();
-  rows.push({ k: 'Logged', v: `${db.log.length} meals and doses, ${db.notes.length} notes` });
+  let db = null; try { db = readDb(); } catch {}
+  if (dbAlert) warn.push(dbAlert);
+  rows.push({ k: 'Logged', v: db ? `${db.log.length} meals and doses, ${db.notes.length} notes` : 'the data file could not be read', s: db && !dbAlert ? undefined : 'crit' });
   rows.push({ k: 'Data folder', v: hb(dirSize(DIR)) });
   rows.push({ k: 'Dashboard running', v: `since ${ymd(bootAt)} ${hm(bootAt)}, Node ${process.version}, ${hb(process.memoryUsage().rss)} RAM` });
   return { rows, warn };
@@ -1911,8 +2066,9 @@ const ROUTES = { '/api/bye': 'POST', '/api/now': 'GET', '/api/llu': 'POST', '/ap
   '/api/ai/context': 'GET', '/api/ai': 'GET', '/api/ai/warm': 'POST', '/api/ask': 'POST',
   '/api/auth': 'GET', '/api/auth/login': 'POST', '/api/auth/set': 'POST', '/api/auth/off': 'POST', '/api/auth/logout': 'POST' };
 const STATIC = { '/icon.svg': 'image/svg+xml', '/apple-touch-icon.png': 'image/png', '/icon-512.png': 'image/png', '/icon-192.png': 'image/png', '/icon-maskable-512.png': 'image/png', '/manifest.webmanifest': 'application/manifest+json' };
-// Inloggning: högst 5 försök per kvart, så att formuläret inte kan användas för att gissa lösenord (och låsa kontot)
-let loginTries = [];
+// Inloggning: högst 5 försök per kvart från en enhet och 10 totalt, så att formuläret inte kan användas för att gissa
+// lösenord (och låsa kontot), utan att en enhet kan låsa ute alla andra
+const loginTries = new Map();
 function route(req, res) {
   const u = new URL(req.url, 'http://x'), m = req.method === 'HEAD' ? 'GET' : req.method;
   if (STATIC[u.pathname]) return m === 'GET' ? file(req, res, u.pathname.slice(1), STATIC[u.pathname]) : send(res, { error: 'method not allowed' }, 405, { allow: 'GET' });
@@ -1924,27 +2080,29 @@ function route(req, res) {
   // sendBeacon skickar text/plain, så det här anropet läser ingen kropp: id:t står i adressen. Det gör inget annat än att
   // låta servern släppa AI-modellen tidigare.
   if (u.pathname === '/api/bye') { req.resume(); pageGone(u.searchParams.get('c')); res.writeHead(204, SEC); return res.end(); }
-  if (u.pathname === '/api/now') pageSeen(u.searchParams.get('c'));
-  if (u.pathname === '/api/now') return send(res, { last, status, demo: !!DEMO, user, loginErr, rev: currentRev(), sensor: { starts: sens.starts.slice(-40), warm: sens.warm, life: SENSOR_DAYS }, llu: { version: lluVer, std: LLU_VERSION } });
+  if (u.pathname === '/api/now' && fromPage(req)) pageSeen(u.searchParams.get('c'));
+  if (u.pathname === '/api/now') { let rev; try { rev = currentRev(); } catch {} return send(res, { last, status, demo: !!DEMO, user, loginErr, rev, dbAlert, sensor: { starts: sens.starts.slice(-40), warm: sens.warm, life: SENSOR_DAYS }, llu: { version: lluVer, std: LLU_VERSION } }); }
   // Lösenordet: läget, inloggning med koden (högst 5 försök per kvart), ny kod, av, och logga ut den här enheten
-  if (u.pathname === '/api/auth') return send(res, { on: !!auth, ok: authOk(req), local: isLocal(req), demo: !!DEMO });
+  if (u.pathname === '/api/auth') return send(res, { on: !!auth || authBroken, ok: authOk(req), local: isLocal(req), demo: !!DEMO, ...(authBroken && { error: AUTH_BROKEN }) });
   if (u.pathname === '/api/auth/login') return body(req, res, async ({ code }) => {
+    if (authBroken) return send(res, { error: AUTH_BROKEN }, 503);
     if (!auth) return send(res, { ok: 1 });
-    authTries = authTries.filter(t => Date.now() - t < 15 * 6e4);
-    if (authTries.length >= 5) return send(res, { error: 'Too many tries. Wait a few minutes and try again.' }, 429);
-    authTries.push(Date.now());
-    const h = await scrypt(String(code || '').slice(0, 200), auth.salt);
-    if (!crypto.timingSafeEqual(Buffer.from(h, 'hex'), Buffer.from(auth.hash, 'hex'))) return send(res, { error: 'That is not the passcode.' }, 401);
-    authTries = []; send(res, { ok: 1 }, 200, newSession(res));
+    if (!tryOk(authTries, req, 5, 50)) return send(res, { error: 'Too many tries. Wait a few minutes and try again.' }, 429);
+    if (!await passOk(code)) return send(res, { error: 'That is not the passcode.' }, 401);
+    tryReset(authTries, req); send(res, { ok: 1 }, 200, newSession(res));
   });
-  if (u.pathname === '/api/auth/set') return body(req, res, async ({ code }) => {
+  if (u.pathname === '/api/auth/set') return body(req, res, async ({ code, current }) => {
     if (DEMO) return send(res, { error: 'Not available in demo mode.' }, 400);
     if (typeof code !== 'string' || code.length < 6 || code.length > 200) return send(res, { error: 'Use at least 6 characters.' }, 400);
+    if (!await currentOk(req, res, current)) return;
     const salt = crypto.randomBytes(16).toString('hex');
     auth = { hash: await scrypt(code, salt), salt, sessions: [] }; saveAuth(); // en ny kod loggar ut alla andra enheter
     send(res, { ok: 1, on: true }, 200, isLocal(req) ? undefined : newSession(res));
   });
-  if (u.pathname === '/api/auth/off') return body(req, res, () => { auth = null; saveAuth(); send(res, { ok: 1, on: false }); });
+  if (u.pathname === '/api/auth/off') return body(req, res, async ({ current }) => {
+    if (!await currentOk(req, res, current)) return;
+    auth = null; saveAuth(); send(res, { ok: 1, on: false });
+  });
   if (u.pathname === '/api/auth/logout') return body(req, res, () => {
     const c = cookieOf(req); if (auth && c) { auth.sessions = auth.sessions.filter(s => s.h !== sha(c)); saveAuth(); }
     send(res, { ok: 1 }, 200, { 'set-cookie': 'gsid=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0' });
@@ -1963,13 +2121,16 @@ function route(req, res) {
     const d = readDb();
     const log = [...d.log.map(m => [m.t, 'Meal', m.name, Number.isFinite(m.ins) ? m.ins : '', m.type || '']), ...d.notes.map(n => [n.t, kindLabel(n.kind || 'Note'), n.text || '', '', ''])]
       .filter(r => Number.isFinite(r[0])).sort((a, b) => a[0] - b[0]).map(([t, ...r]) => [{ t }, ...r]);
-    const ROWS = 1e6, readings = [];
-    for (let i = 0; i === 0 || i < S.length; i += ROWS)
-      readings.push({ name: i ? `Readings ${i / ROWS + 1}` : 'Readings', widths: [18, 9, 9], rows: [['Time', 'mmol/L', 'mg/dL'], ...S.slice(i, i + ROWS).map(([t, v]) => [{ t }, { n1: Math.round(v / 18.016 * 10) / 10 }, v])] });
-    return xlsx([...readings, { name: 'Meals and notes', widths: [18, 14, 34, 8, 12], rows: [['Time', 'Type', 'What', 'Units', 'Insulin'], ...log] }]).then(file => {
-      res.writeHead(200, { 'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'content-disposition': 'attachment; filename="glucose.xlsx"', 'cache-control': 'no-store', ...SEC });
-      res.end(file);
-    }, e => { console.error(e); send(res, { error: 'export failed' }, 500); });
+    // Värdena som de är nu (en kopia av listan med referenser, inte av värdena): ett värde som kommer in under exporten
+    // flyttar inget. Raderna skapas en i taget medan filen skrivs.
+    const snap = S.slice(), ROWS = 1e6, readings = [];
+    function* rows(a, b) { for (let k = a; k < b; k++) { const [t, v] = snap[k]; yield [{ t }, { n1: Math.round(v / 18.016 * 10) / 10 }, v]; } }
+    for (let i = 0; i === 0 || i < snap.length; i += ROWS)
+      readings.push({ name: i ? `Readings ${i / ROWS + 1}` : 'Readings', widths: [18, 9, 9], head: ['Time', 'mmol/L', 'mg/dL'], rows: rows(i, Math.min(snap.length, i + ROWS)) });
+    res.writeHead(200, { 'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'content-disposition': 'attachment; filename="glucose.xlsx"', 'cache-control': 'no-store', ...SEC });
+    // Ett fel mitt i: svaret avbryts, så att webbläsaren ser en avbruten hämtning i stället för en trasig fil
+    return xlsxTo(res, [...readings, { name: 'Meals and notes', widths: [18, 14, 34, 8, 12], head: ['Time', 'Type', 'What', 'Units', 'Insulin'], rows: log }])
+      .then(() => res.end(), e => { console.error('export:', e.message); res.destroy(); });
   }
   if (u.pathname === '/api/stats') return send(res, stats());
   if (u.pathname === '/api/pi') { piStatus(false).then(p => send(res, { ...p, app: appHealth() })); return; }
@@ -1991,14 +2152,12 @@ function route(req, res) {
   if (u.pathname === '/api/login' && req.method === 'POST') return body(req, res, async ({ email, password, remember }) => {
     if (DEMO) return send(res, { error: 'Not available in demo mode.' }, 400);
     if (typeof email !== 'string' || typeof password !== 'string' || !email.trim() || !password) return send(res, { error: 'Enter both email and password.' }, 400);
-    loginTries = loginTries.filter(t => Date.now() - t < 15 * 6e4);
-    if (loginTries.length >= 5) return send(res, { error: 'Too many attempts. Wait a few minutes and try again.' }, 429);
-    loginTries.push(Date.now());
+    if (!tryOk(loginTries, req, 5, 10)) return send(res, { error: 'Too many attempts. Wait a few minutes and try again.' }, 429);
     const c = { email: email.trim(), password, remember: !!remember };
     try {
       await running; // en hämtning som redan pågår hör till den gamla inloggningen
       await login(c); // misslyckas den är den gamla inloggningen orörd och hämtningen fortsätter
-      gen++; creds = c; loginErr = ''; status = 'starting'; loginTries = [];
+      gen++; creds = c; loginErr = ''; status = 'starting'; tryReset(loginTries, req);
       await poll(); send(res, { ok: 1 });
     } catch (e) { console.error(e.message); send(res, { error: why(e) }, 401); }
   });
@@ -2068,7 +2227,7 @@ function route(req, res) {
     let me; try { me = await tgApi('getMe', {}, AbortSignal.timeout(10e3), t.trim()); } catch (e) { return send(res, { error: e.code === 401 || e.code === 404 ? 'Telegram did not accept that token.' : 'No contact with Telegram.' }, 400); }
     await tgApi('deleteWebhook', {}, undefined, t.trim()).catch(() => {}); // en webhook skulle stoppa hämtningen
     tgApi('setMyCommands', { commands: COMMANDS }, undefined, t.trim()).catch(() => {});
-    tg = { ...TG0, token: t.trim(), bot: me.username, ...newCode() }; tgErr = ''; tgPending = null; saveTg();
+    tg = { ...TG0, ...mealMemory(), token: t.trim(), bot: me.username, ...newCode() }; tgErr = ''; tgPending = null; saveTg(); fs.rmSync(TF + '.bak', { force: true });
     if (tgAbort) tgAbort.abort();
     send(res, { ok: 1 });
   });
@@ -2078,7 +2237,8 @@ function route(req, res) {
     Object.assign(tg, newCode()); saveTg(); send(res, { ok: 1 });
   });
   if (u.pathname === '/api/telegram/off' && req.method === 'POST') return body(req, res, () => {
-    tg = { ...TG0 }; tgErr = ''; tgPending = null; fs.rmSync(TF, { force: true }); if (tgAbort) tgAbort.abort(); send(res, { ok: 1 });
+    tg = { ...TG0, ...mealMemory() }; tgErr = ''; tgPending = null; saveTg(); fs.rmSync(TF + '.bak', { force: true }); // den gamla token ligger inte kvar i kopian
+    if (tgAbort) tgAbort.abort(); send(res, { ok: 1 });
   });
   if (u.pathname === '/api/autostart') {
     const ok = !!STARTUP && !DEMO, state = () => ({ supported: ok, on: ok && fs.existsSync(STARTUP) });
@@ -2123,6 +2283,7 @@ function route(req, res) {
   // Exakt det som skickas till AI:n, så att man kan se vad den svarar utifrån
   if (u.pathname === '/api/ai/context') { res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', ...SEC }); return res.end(ASK + aiContext()); }
   // Är den lokala AI:n igång?
+  if ((u.pathname === '/api/ai' || u.pathname === '/api/pi') && !fromPage(req)) return send(res, { error: 'Open this from the dashboard.' }, 403);
   if (u.pathname === '/api/ai') return aiModel().then(model => send(res, { ok: true, model }), e => send(res, { ok: false, error: aiErr(e) }));
   // Ladda modellen i förväg medan frågan skrivs, så att första svaret inte tar 20 s (POST: det gör något, se ROUTES)
   if (u.pathname === '/api/ai/warm') return body(req, res, () => aiModel().then(model => {

@@ -4,7 +4,7 @@
 # 2) Kopierar filerna till en tillfallig mapp pa Pi:n (glucose/.incoming), sparar de nuvarande i glucose/.previous och
 #    byter sedan ut varje fil med mv (ett namnbyte, sa att en sidladdning aldrig far en halvt kopierad fil).
 # 3) Startar om tjansten om server.js har andrats (index.html lases vid varje sidladdning) och kontrollerar att filerna
-#    pa Pi:n ar desamma som har och att dashboarden svarar. Svarar den inte laggs de forra filerna tillbaka och tjansten
+#    pa Pi:n ar desamma som har och att dashboarden svarar pa /api/now och inte kraschar strax efter. Svarar den inte laggs de forra filerna tillbaka och tjansten
 #    startas om med dem. -Restart startar om aven nar server.js ar oforandrad.
 #
 # Inloggningen gar med SSH-nyckeln (se README: "Logga in pa Pi:n fran datorn"). Omstarten kraver sudo: har du kort
@@ -40,13 +40,31 @@ try {
     }
     $script:rc = $LASTEXITCODE
   }
+  # Antal gangar systemd sjalv startat om tjansten (efter en krasch)
+  $restarts = { ssh -o BatchMode=yes $pi "systemctl show -p NRestarts --value $svc" }
+  # Kontrollen fragar /api/now (inte bara startsidan, som ar en fil och svarar aven nar servern ar trasig) i upp till 60 s,
+  # och sedan en gang till efter 10 s: under tiden far tjansten inte ha kraschat och startats om av systemd.
+  # Fran datorn sjalv (localhost) behovs ingen kod.
   $healthy = {
-    Start-Sleep -Seconds 4
-    $active = ssh -o BatchMode=yes $pi "systemctl is-active $svc"
+    param($before)
     # Porten ur tjanstens PORT= (80 i hemnatet, annars 3000)
-    $http = ssh -o BatchMode=yes $pi "p=`$(grep -oE '[ =]PORT=[0-9]+' /etc/systemd/system/$svc.service | head -1 | grep -oE '[0-9]+'); curl -s -o /dev/null -w '%{http_code}' localhost:`${p:-3000}/"
+    $probe = "p=`$(grep -oE '[ =]PORT=[0-9]+' /etc/systemd/system/$svc.service | head -1 | grep -oE '[0-9]+'); curl -s -m 10 -o /tmp/glucose-now.json -w '%{http_code}' localhost:`${p:-3000}/api/now && grep -q status /tmp/glucose-now.json || echo ' bad answer'"
+    $active = ''; $http = ''
+    for ($i = 0; $i -lt 20; $i++) {
+      Start-Sleep -Seconds 3
+      $active = ssh -o BatchMode=yes $pi "systemctl is-active $svc"
+      $http = ssh -o BatchMode=yes $pi $probe
+      if ($active -eq 'active' -and $http -eq '200') { break }
+    }
+    if ($active -eq 'active' -and $http -eq '200') {
+      Start-Sleep -Seconds 10
+      $active = ssh -o BatchMode=yes $pi "systemctl is-active $svc"
+      $http = ssh -o BatchMode=yes $pi $probe
+      if ($null -ne $before -and (& $restarts) -ne $before) { $active = 'restarted by itself (crashed)' }
+    }
     return @($active, $http)
   }
+  $putBack = { ssh -o BatchMode=yes $pi "cd $dir && for f in $names; do [ -f .previous/`$f ] && cp -p .previous/`$f `$f; done" }
 
   $serverChanged = (& $remote 'server.js') -ne (& $hash 'server.js')
 
@@ -63,19 +81,23 @@ try {
   ssh -o BatchMode=yes $pi "cd $dir && for f in $names; do [ -f `$f ] && cp -p `$f .previous/`$f; mv -f .incoming/`$f `$f; done"
   if ($LASTEXITCODE) { throw 'Could not put the new files in place.' }
 
+  $before = & $restarts
   if ($serverChanged -or $Restart) {
     Write-Host $(if ($serverChanged) { 'server.js changed: restarting the dashboard ...' } else { 'Restarting the dashboard ...' })
     & $restartCmd
-    if ($script:rc) { throw 'The dashboard was not restarted. The new server.js is on the Pi but the old one is still running.' }
+    # Ingen omstart: de forra filerna tillbaka, sa att filerna pa Pi:n stammer med servern som kor (forut lag den nya
+    # index.html kvar med den gamla server.js, och den nya server.js startade forst vid nasta omstart, utan kontroll)
+    if ($script:rc) { & $putBack; throw 'The dashboard was not restarted, so the previous files were put back. Nothing changed on the Pi.' }
+    $before = & $restarts
   } else {
     Write-Host 'server.js unchanged: no restart needed.'
   }
 
   # Kontroll: samma filer pa Pi:n som har, tjansten igang och sidan svarar. Annars tillbaka till de forra filerna.
-  $active, $http = & $healthy
+  $active, $http = & $healthy $before
   if ($active -ne 'active' -or $http -ne '200') {
     Write-Host "The dashboard is not answering (service: $active, HTTP $http). Putting the previous files back ..." -ForegroundColor Yellow
-    ssh -o BatchMode=yes $pi "cd $dir && for f in $names; do [ -f .previous/`$f ] && cp -p .previous/`$f `$f; done"
+    & $putBack
     & $restartCmd
     $active2, $http2 = & $healthy
     throw "The new version did not start, so the previous one is back (service: $active2, HTTP $http2). See: ssh $pi `"journalctl -u $svc -n 30`""

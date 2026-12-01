@@ -18,6 +18,9 @@
     statSync: p => { if (!files.has(p)) throw enoent(p); return { size: files.get(p).length, mtimeMs: Date.now(), isFile: () => true }; },
     stat: (p, cb) => setTimeout(() => files.has(p) ? cb(null, { size: files.get(p).length, mtimeMs: 0 }) : cb(enoent(p))),
     chmodSync() {},
+    // Säker skrivning (writeAtomic i server.js): "filnumret" är sökvägen, och fsync behövs inte i minnet
+    openSync: p => p, fsyncSync() {}, closeSync() {},
+    linkSync: (a, b) => { files.set(b, files.get(a)); }, copyFileSync: (a, b) => { if (!files.has(a)) throw enoent(a); files.set(b, files.get(a)); },
   };
   const path = { join: (...a) => a.join('/').replace(/\/+/g, '/'), dirname: p => p.replace(/\/[^/]*$/, '') || '/', isAbsolute: p => p.startsWith('/') };
   const hex = n => [...crypto.getRandomValues(new Uint8Array(n))].map(b => b.toString(16).padStart(2, '0')).join('');
@@ -51,7 +54,7 @@
   const call = (u, init) => new Promise(resolve => {
     const on = {}, h = new Headers(init.headers || {}), body = init.body == null ? '' : String(init.body);
     const req = { method: (init.method || 'GET').toUpperCase(), url: u.pathname + u.search, socket: { remoteAddress: '127.0.0.1' }, resume() {},
-      headers: { host: 'localhost', 'content-type': h.get('content-type') || '', 'content-length': String(body.length) },
+      headers: { host: 'localhost', 'content-type': h.get('content-type') || '', 'x-glucose': h.get('x-glucose') || '', 'content-length': String(body.length) },
       on(ev, f) { (on[ev] ||= []).push(f); return req; } };
     let status = 200, head = {}, out = [], closed = [];
     const res = {

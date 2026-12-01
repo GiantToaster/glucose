@@ -13,8 +13,8 @@ set -euo pipefail
 
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 RUN_AS="${SUDO_USER:-$(stat -c %U "$DIR")}" # the service runs as the normal user, not as root
-# 127.0.0.1 = only reachable on the Pi itself. 0.0.0.0 = every device on the home network can open it. The dashboard
-# has no password of its own, so only use 0.0.0.0 on a network where you trust the devices.
+# 127.0.0.1 = only reachable on the Pi itself. 0.0.0.0 = every device on the home network can open it. Then turn on
+# Settings -> Passcode on the dashboard (off by default), and set LAN_IFACE so that only the home network gets an answer.
 HOST="${HOST:-127.0.0.1}"
 # In the home network the dashboard answers on port 80, so the address is just http://glucose.local. The service gets
 # only the right to use a low port (CAP_NET_BIND_SERVICE), not root. EXTRA_PORT (3000) keeps old bookmarks working:
