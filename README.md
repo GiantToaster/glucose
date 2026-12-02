@@ -14,8 +14,9 @@ Byggd med Claude Code som ett bidrag till SweClockers × ASUS ProArt (november 2
 ## Viktigt
 
 Det här är ett informationsverktyg för eget bruk. Det ger **aldrig dosråd** och ersätter inte Libre-appen eller dess
-larm. Frågor om doser besvaras av servern med ett fast svar innan de når AI:n, och AI:ns svar kontrolleras mening för
-mening innan de visas: ser en mening ut som ett dosråd stoppas svaret där.
+larm. Frågor som känns igen som dosfrågor besvaras av servern med ett fast svar innan de når AI:n, och AI:ns svar
+kontrolleras mening för mening innan de visas: ser en mening ut som ett dosråd stoppas svaret där. Kontrollen bygger på
+ord och mönster och fångar inte allt. Lita aldrig på ett tal från AI:n som en dos.
 
 ## Kör den
 

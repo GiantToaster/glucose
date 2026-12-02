@@ -845,6 +845,7 @@ addEventListener('pageshow', e => { if (e.persisted) refresh(); }); // tillbaka 
 // ordning och ett äldre skriva över ett nyare). Medan fliken är dold hämtas bara fliktiteln (titleOnly nedan).
 let refreshing = null, refreshAgain = false;
 function refresh() {
+  if (lastNow && !document.documentElement.classList.contains('locked')) paintNow(); // åldern räknas upp direkt, även medan servern inte svarar
   if (refreshing) { refreshAgain = true; return refreshing; }
   refreshing = refreshOnce().finally(() => { refreshing = null; if (refreshAgain) { refreshAgain = false; refresh(); } });
   return refreshing;
@@ -858,6 +859,8 @@ function tabTitle(last) {
   const v = mm(last.v), age = Math.round((Date.now() - last.t) / 6e4), how = age > 15 ? `(${dur(age * 6e4)} old)` : ARROWS[last.trend];
   document.title = `${f1(v)}${how ? ' ' + how : ''} · ${TITLE}`;
 }
+// Ett anrop som hänger ger upp, så att uppdateringen (och sparningen) kan försöka igen i stället för att stå still
+const until = ms => AbortSignal.timeout ? { signal: AbortSignal.timeout(ms) } : {};
 // Medan fliken är dold hämtas bara senaste värdet, för fliktiteln. Utan flikens id (c), så räknas sidan inte som
 // öppen och servern släpper ändå AI-modellen. Resten av sidan uppdateras när man går tillbaka till fliken.
 // En fråga åt gången (och inte under en vanlig uppdatering), som ger upp efter 15 s, så att en server som inte svarar
@@ -867,9 +870,45 @@ let titling = false;
 function titleOnly() {
   if (titling || refreshing) return;
   titling = true;
-  api('/api/now', AbortSignal.timeout ? { signal: AbortSignal.timeout(15e3) } : {})
+  api('/api/now', until(15e3))
     .then(n => { lastNow = n.last || null; }, e => { if (!e.auth) console.error('title:', e); })
     .finally(() => { titling = false; if (document.hidden) tabTitle(lastNow); });
+}
+// Värdet, pilen, läget och åldern ritas ur det senaste svaret (lastNow) och klockan: varje minut, när fliken visas igen och när
+// servern inte svarar. Förut bara efter ett lyckat svar, så utan kontakt stod "1 min ago" kvar hur länge som helst
+// (granskningen 2026-12-02). Ger åldern i minuter (0 utan värde).
+function paintNow() {
+  if (lastNow) {
+    const v = mm(lastNow.v), [zw, zc, zcls] = zone(v);
+    // Över 15 min gammalt: siffran dämpas, pilen tas bort (riktningen gäller inte längre) och lägesordet blir åldern,
+    // tätt intill siffran. Ett gammalt lågt värde får ändå lågläget, så att behandlingen är lätt att nå.
+    const age = Math.round((Date.now() - lastNow.t) / 6e4), old = age > 15;
+    $('nowbox').classList.toggle('old', old);
+    $('cur').textContent = f1(v); $('cur').style.color = col(v);
+    $('arrow').textContent = old ? '' : ARROWS[lastNow.trend] || ''; $('arrow').style.color = col(v);
+    $('state').hidden = false; $('state').textContent = old ? `${zw}, ${dur(age * 6e4)} old` : zw + (TREND[lastNow.trend] ? ' · ' + TREND[lastNow.trend] : ''); // riktningen i ord, inte bara som pil
+    $('state').style.setProperty('--sc', zc);
+    $('mcur').textContent = f1(v); $('mcur').style.color = old ? '' : col(v); $('marr').textContent = old ? '' : ARROWS[lastNow.trend] || '';
+    $('mst').textContent = old ? dur(age * 6e4) + ' old' : zw; $('mini').setAttribute('aria-label', `Glucose ${f1(v)} mmol/L, ${old ? dur(age * 6e4) + ' old' : zw.toLowerCase()}. Show the chart.`);
+    miniOn = true; syncMini();
+    $('hero').className = 'card hero acttop ' + zcls; lowMode(zcls.startsWith('is-low'));
+    $('age').textContent = old ? 'last reading at ' + hhmm(lastNow.t) + (new Date(lastNow.t).toDateString() === new Date().toDateString() ? '' : ', ' + dmid(lastNow.t)) : age < 1 ? 'just now' : age + ' min ago';
+    $('nowbox').setAttribute('aria-label', `Glucose ${f1(v)} mmol/L, ${zw.toLowerCase()}${!old && TREND[lastNow.trend] ? ', ' + TREND[lastNow.trend] : ''}, ${old ? 'no new reading for ' + dur(age * 6e4) : age < 1 ? 'just now' : age + (age === 1 ? ' minute ago' : ' minutes ago')}`);
+    // Läses upp när läget ändras och när värdet blir gammalt (båda om de händer samtidigt)
+    const say = [...(lastZone && zw !== lastZone ? [`Glucose ${zw.toLowerCase()}: ${f1(v)} mmol/L${old ? ', an old reading' : ''}.`] : []), ...(old && !lastOld ? [`No new reading for ${dur(age * 6e4)}. The value shown is old.`] : [])];
+    if (say.length) $('srlive').textContent = say.join(' ');
+    lastZone = zw; lastOld = old;
+    // Hur länge det varit lågt (ett faktum, inget råd): bakåt i kurvan så länge värdena är under 3.9
+    let since = null; if (day === null && !old) for (let i = rd.length - 1; i >= 0 && rd[i][1] < 70; i--) since = rd[i][0];
+    $('lowtip').textContent = old ? `The last reading was ${zw.toLowerCase()} (${f1(v)}) ${dur(age * 6e4)} ago. No new readings since.`
+      : (zcls.includes('vlow') ? 'Very low, below 3.0. ' : '') + (since && Date.now() - since >= 6e4 ? `Below 3.9 since ${hhmm(since)} (${dur(Date.now() - since)}). ` : '') + 'Treat it first. You can log it afterwards.';
+    tabTitle(lastNow); return age;
+  } else {
+    // acttop behålls: utan den hittar flikbytet inte kortet, och det kunde bli kvar dolt (eller synas på alla flikar)
+    $('nowbox').classList.remove('old'); $('cur').textContent = '–'; $('cur').style.color = ''; $('arrow').textContent = ''; $('state').hidden = true; $('hero').className = 'card hero acttop'; $('hero').hidden = tabNow !== 'act'; lowMode(false);
+    $('age').textContent = 'no current reading'; $('nowbox').setAttribute('aria-label', 'No current glucose reading'); tabTitle(null);
+  }
+  return 0;
 }
 async function refreshOnce() {
   let n, s, r, o, u, inc;
@@ -879,8 +918,8 @@ async function refreshOnce() {
     // Senaste-timmarna-vyn: bara punkterna efter den senaste vi redan har (~30 kB mindre per minut), äldre än 24 h släpps
     const lastT = day === null && rd.length ? rd[rd.length - 1][0] : 0; inc = lastT > Date.now() - 24 * 36e5;
     u = inc ? '/api/readings?from=' + (lastT + 1) : rdUrl();
-    [n, s, r, o] = await Promise.all([api('/api/now?c=' + PAGE), api('/api/stats'), api(u), api('/api/outcomes?since=' + (Date.now() - 4 * 36e5))]);
-  } catch (e) { if (e.auth) return; console.error('refresh:', e); setStatus(e.server || 'No contact with the dashboard server. Trying again every minute.', false); $('status').title = ''; tabTitle(lastNow); return; }
+    const w = until(20e3); [n, s, r, o] = await Promise.all([api('/api/now?c=' + PAGE, w), api('/api/stats', w), api(u, w), api('/api/outcomes?since=' + (Date.now() - 4 * 36e5), w)]);
+  } catch (e) { if (e.auth) return; console.error('refresh:', e); setStatus(e.server || 'No contact with the dashboard server. Trying again every minute.', false); $('status').title = ''; if (lastNow) paintNow(); return; }
   // Ett fel när sidan ritas är inget avbrott i kontakten: det skrivs ut i konsolen och sägs som det är
   try {
     if (inc && day === null) { const end = rd.length ? rd[rd.length - 1][0] : 0; rd = [...rd.filter(p => p[0] >= Date.now() - 24 * 36e5), ...r.filter(p => p[0] > end)]; }
@@ -888,13 +927,13 @@ async function refreshOnce() {
     out = { ...out, ...o }; st = s;
     // Ändrat från en annan enhet eller Telegram: ta in den nya versionen (men inte mitt i en egen sparning)
     if (!saving && n.rev !== undefined && (!base || n.rev !== base.rev)) {
-      const sdb = await api('/api/db').catch(e => { console.error('db:', e); return base || {}; });
+      const sdb = await api('/api/db', until(30e3)).catch(e => { console.error('db:', e); return base || {}; });
       if (!saving && (!base || sdb.rev > base.rev)) {
         base = normDb(sdb); db = clone(base); setTarget(db.settings); renderMeals(); if (editId === null) renderLib(); if (!$('dset').open) { renderInsulin(); renderTarget(); }
       }
     }
     // Saknas utfall (första laddningen, eller en måltid loggad i efterhand) hämtas alla en gång; servern svarar för varje måltid
-    if (db.log.some(m => !out[m.id]) || db.notes.some(x => x.kind === LOWT && !out[x.id])) out = { ...out, ...await api('/api/outcomes').catch(e => (console.error('outcomes:', e), {})) };
+    if (db.log.some(m => !out[m.id]) || db.notes.some(x => x.kind === LOWT && !out[x.id])) out = { ...out, ...await api('/api/outcomes', until(30e3)).catch(e => (console.error('outcomes:', e), {})) };
     lastNow = n.last || null; snr = n.sensor || null; renderSens();
     const txt = { ok: 'Live', demo: 'Demo mode', starting: 'Connecting…', login: 'Not logged in' }[n.status];
     // Fel från LibreLinkUp: en begriplig mening i fältet; tekniska detaljer (HTTP-koder, adresser) bara som verktygstips
@@ -908,37 +947,8 @@ async function refreshOnce() {
     $('llusec').hidden = !!n.demo; if (n.llu && !lluEdit) { $('lluv').value = n.llu.version; $('lluv').placeholder = n.llu.std; }
     if (n.status === 'login' && $('login').hidden) { $('lmsg').textContent = n.loginErr || LMSG; $('lmsg').className = n.loginErr ? 'err' : 'mut'; }
     $('login').hidden = n.status !== 'login';
-    if (n.last) {
-      const v = mm(n.last.v), [zw, zc, zcls] = zone(v);
-      // Över 15 min gammalt: siffran dämpas, pilen tas bort (riktningen gäller inte längre) och lägesordet blir åldern,
-      // tätt intill siffran. Ett gammalt lågt värde får ändå lågläget, så att behandlingen är lätt att nå.
-      const age = Math.round((Date.now() - n.last.t) / 6e4), old = age > 15;
-      $('nowbox').classList.toggle('old', old);
-      if (old && txt && !n.dbAlert) setStatus('No new reading', true, false, true, 'for ' + dur(age * 6e4)); // inte "Live" med grön prick när värdet är gammalt
-      $('cur').textContent = f1(v); $('cur').style.color = col(v);
-      $('arrow').textContent = old ? '' : ARROWS[n.last.trend] || ''; $('arrow').style.color = col(v);
-      $('state').hidden = false; $('state').textContent = old ? `${zw}, ${dur(age * 6e4)} old` : zw + (TREND[n.last.trend] ? ' · ' + TREND[n.last.trend] : ''); // riktningen i ord, inte bara som pil
-      $('state').style.setProperty('--sc', zc);
-      $('mcur').textContent = f1(v); $('mcur').style.color = old ? '' : col(v); $('marr').textContent = old ? '' : ARROWS[n.last.trend] || '';
-      $('mst').textContent = old ? dur(age * 6e4) + ' old' : zw; $('mini').setAttribute('aria-label', `Glucose ${f1(v)} mmol/L, ${old ? dur(age * 6e4) + ' old' : zw.toLowerCase()}. Show the chart.`);
-      miniOn = true; syncMini();
-      $('hero').className = 'card hero acttop ' + zcls; lowMode(zcls.startsWith('is-low'));
-      $('age').textContent = old ? 'last reading at ' + hhmm(n.last.t) + (new Date(n.last.t).toDateString() === new Date().toDateString() ? '' : ', ' + dmid(n.last.t)) : age < 1 ? 'just now' : age + ' min ago';
-      $('nowbox').setAttribute('aria-label', `Glucose ${f1(v)} mmol/L, ${zw.toLowerCase()}${!old && TREND[n.last.trend] ? ', ' + TREND[n.last.trend] : ''}, ${old ? 'no new reading for ' + dur(age * 6e4) : age < 1 ? 'just now' : age + (age === 1 ? ' minute ago' : ' minutes ago')}`);
-      // Läses upp när läget ändras och när värdet blir gammalt (båda om de händer samtidigt)
-      const say = [...(lastZone && zw !== lastZone ? [`Glucose ${zw.toLowerCase()}: ${f1(v)} mmol/L${old ? ', an old reading' : ''}.`] : []), ...(old && !lastOld ? [`No new reading for ${dur(age * 6e4)}. The value shown is old.`] : [])];
-      if (say.length) $('srlive').textContent = say.join(' ');
-      lastZone = zw; lastOld = old;
-      // Hur länge det varit lågt (ett faktum, inget råd): bakåt i kurvan så länge värdena är under 3.9
-      let since = null; if (day === null && !old) for (let i = rd.length - 1; i >= 0 && rd[i][1] < 70; i--) since = rd[i][0];
-      $('lowtip').textContent = old ? `The last reading was ${zw.toLowerCase()} (${f1(v)}) ${dur(age * 6e4)} ago. No new readings since.`
-        : (zcls.includes('vlow') ? 'Very low, below 3.0. ' : '') + (since && Date.now() - since >= 6e4 ? `Below 3.9 since ${hhmm(since)} (${dur(Date.now() - since)}). ` : '') + 'Treat it first. You can log it afterwards.';
-      tabTitle(n.last);
-    } else {
-      // acttop behålls: utan den hittar flikbytet inte kortet, och det kunde bli kvar dolt (eller synas på alla flikar)
-      $('nowbox').classList.remove('old'); $('cur').textContent = '–'; $('cur').style.color = ''; $('arrow').textContent = ''; $('state').hidden = true; $('hero').className = 'card hero acttop'; $('hero').hidden = tabNow !== 'act'; lowMode(false);
-      $('age').textContent = 'no current reading'; $('nowbox').setAttribute('aria-label', 'No current glucose reading'); tabTitle(null);
-    }
+    const age = paintNow();
+    if (age > 15 && txt && !n.dbAlert) setStatus('No new reading', true, false, true, 'for ' + dur(age * 6e4)); // inte "Live" med grön prick när värdet är gammalt
     // Har under halva dygnet värden (t.ex. efter ett sensorbyte) står täckningen i stället för en procent som bygger på
     // några få värden ("0 % in range" efter en uppvärmning). Samma gräns som dagsstaplarna.
     const d = s['24h'];
@@ -1609,9 +1619,9 @@ const normDb = d => { d = { meals: [], log: [], notes: [], settings: {}, ...d };
 function renderAll() { setTarget(db.settings); renderMeals(); if (editId === null) renderLib(); renderLog(); drawChart(); showDet(); $('ftype').textContent = (db.settings || {}).fast || 'Insulin'; }
 async function push(fn) {
   for (let i = 0; i < 5; i++) {
-    if (!base) base = normDb(await api('/api/db'));
+    if (!base) base = normDb(await api('/api/db', until(30e3)));
     const d = clone(base); fn(d);
-    const r = await fetch('/api/db', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(normDb(d)) }), j = await r.json().catch(() => ({}));
+    const r = await fetch('/api/db', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(normDb(d)), ...until(30e3) }), j = await r.json().catch(() => ({}));
     if (r.status === 409) { base = normDb(j.db); continue; }
     // Koden har gått ut: sidan låses som vid alla andra anrop (förut sa rutan bara att servern sa nej)
     if (r.status === 401 && j.auth) { lockPage(true); throw Object.assign(new Error('passcode'), { status: 401, auth: true }); }
@@ -1623,7 +1633,13 @@ async function push(fn) {
 // Gick sparningen inte igenom visas sidan som servern har den (ändringen syns inte längre), men ändringen finns kvar
 // här: "Try again" gör om den, så att inget behöver skrivas in på nytt. Rutan står kvar tills man stänger den.
 // Meddelandet säger varför (förut stod det alltid att servern inte svarade, även när den sa nej till ändringen).
-let failed = null;
+// failed: alla ändringar som inte gått igenom, i ordning. Förut bara den senaste, så den första av två försvann tyst. Går en
+// senare ändring igenom (kontakten är tillbaka) sägs det att de äldre väntar. ✕ i rutan släpper dem.
+let failed = [];
+const retryToast = why => toast(`${why}<button data-retry="1">Try again</button>`, 15000);
+// Lägger till en rad en gång. Tappades svaret efter att servern sparat finns raden redan när man trycker Try again; förut
+// loggades dosen då två gånger (granskningen 2026-12-02).
+const addOnce = (list, e) => d => { if (!d[list].some(x => x.id === e.id)) d[list].push({ ...e }); };
 // Serverns kontroll svarar med korta koder ("bad meals entry 3"); här blir de en mening (granskningen 2026-12-01)
 const REFUSED = [[/^bad (log|notes|meals) entry/, 'a name, note or dose was not valid, for example too long'], [/^bad settings/, 'a setting was not valid'], [/^rev missing|^bad data/, 'the page sent something the server did not expect. Reload the page']];
 const saveErr = e => e.auth ? 'the dashboard is locked. Enter the passcode, then press Try again.' : e.status === 409 ? 'another device kept changing the data at the same time.' : e.status === 413 ? 'the change was too large.'
@@ -1631,7 +1647,8 @@ const saveErr = e => e.auth ? 'the dashboard is locked. Enter the passcode, then
   : e.server ? esc(e.server) : e.status === 503 ? esc(e.message) : e.status >= 500 ? 'the dashboard server had an error.' : 'no contact with the dashboard server.';
 function save(fn) {
   fn(db); db = normDb(db); renderAll(); saving++;
-  queue = queue.then(() => push(fn)).catch(e => { console.error('save:', e); failed = fn; toast(`Not saved: ${saveErr(e)}<button data-retry="1">Try again</button>`, 15000); })
+  queue = queue.then(() => push(fn)).then(() => { if (failed.length && saving === 1) retryToast(failed.length === 1 ? 'One earlier change is still not saved.' : `${failed.length} earlier changes are still not saved.`); },
+    e => { console.error('save:', e); failed.push(fn); retryToast(`Not saved${failed.length > 1 ? ` (${failed.length} changes)` : ''}: ${saveErr(e)}`); })
     .finally(() => { if (--saving) return; if (base) db = clone(base); renderAll(); loadOut(); });
 }
 
@@ -1786,7 +1803,7 @@ $('fmeal').onsubmit = ev => {
   // Undo även här (förut bara efter fritexten): ett skrivfel upptäcks oftast just när bekräftelsen syns
   $('dmeal').close(); toast(`Logged <b>${esc(name)}</b>, ${units(ins)}, ${when(t)}.<button data-undo="${esc(e.id)}">Undo</button>`, 8000);
   focusUndo(kb);
-  save(d => d.log.push({ ...e }));
+  save(addOnce('log', e));
 };
 // Ändra en loggad måltid i samma dialog, ifylld, med datumfältet synligt. (editLog står överst.)
 function editMeal(m) {
@@ -1816,7 +1833,7 @@ function undoableEdit(list, id, msg, fn, kb, back) {
   toast(`${msg}<button data-restore="${rid}">Undo</button>`, 8000); focusUndo(kb, back);
   save(fn);
 }
-$('toast').addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); $('toast').classList.remove('on'); tSticky = false; toastBack(); } });
+$('toast').addEventListener('keydown', e => { if (e.key === 'Escape') { e.stopPropagation(); if ($('toast').querySelector('[data-retry]')) failed = []; $('toast').classList.remove('on'); tSticky = false; toastBack(); } });
 // Öppna en loggad måltid eller anteckning i detaljvyn. Ligger den utanför grafens tidsfönster visas den dagen.
 let detFrom = null; // id när detaljvyn öppnats från listan: då får den "Back to list"
 // detPrev: grafens läge innan detaljvyn bytte dag, så att den går tillbaka dit när detaljvyn stängs (förut stannade
@@ -1864,7 +1881,7 @@ $('ql').addEventListener('click', e => {
   const e2 = { id: uid(), t: Date.now(), kind: 'Other', text };
   $('qlt').value = ''; $('qlerr').hidden = true; $('qlt').removeAttribute('aria-invalid');
   toast(`Added a note: ${esc(text)}.<button data-undo="${esc(e2.id)}">Undo</button>`, 8000); focusUndo(kb, $('qlt'));
-  save(d => d.notes.push({ ...e2 }));
+  save(addOnce('notes', e2));
 });
 $('qlt').addEventListener('input', () => { if (!$('qlerr').hidden) { $('qlerr').hidden = true; $('qlt').removeAttribute('aria-invalid'); } });
 $('lq').addEventListener('input', () => { logLimit = 15; renderLog(); });
@@ -2069,7 +2086,7 @@ $('fnote').onsubmit = e => {
   $('dnote').close();
   toast(`Added <b>${esc(nkind)}</b>${text ? ': ' + esc(text) : ''}, ${whenSpan(t, mins)}.<button data-undo="${esc(e2.id)}">Undo</button>`, 8000);
   focusUndo(kb, logBack());
-  save(d => d.notes.push({ ...e2 }));
+  save(addOnce('notes', e2));
 };
 // Ändra en anteckning: samma dialog som när den lades till, ifylld och med datumfältet synligt
 function saveNote(id, t, kind, text, mins, kb) {
@@ -2118,7 +2135,7 @@ $('flow').onsubmit = e => {
   $('lg').value = ''; $('lt').value = ''; lclock.reset(); $('dlow').close();
   toast(`Logged low treatment${text ? ` (${esc(text)})` : ''} ${when(t)}.<button data-undo="${esc(e2.id)}">Undo</button>`, 8000);
   focusUndo(kb, shown($('openLow')) ? $('openLow') : logBack());
-  save(d => d.notes.push({ ...e2 }));
+  save(addOnce('notes', e2));
 };
 // Efter en behandlad känning: en rad i huvudkortet som följer värdet tills det varit tillbaka över 3.9 i en timme, så att
 // känningen får ett slut ("back above 3.9 after 18 min") i stället för att bara sluta med en anteckning.
@@ -2561,8 +2578,8 @@ $('qlsame').addEventListener('keydown', e => { if (e.key === 'Escape') { e.preve
 // Undo i meddelanderutan: data-undo ångrar en nyss loggad rad, data-restore lägger tillbaka något som tagits bort
 $('toast').onclick = e => {
   const ds = (e.target.closest && e.target.closest('button') || e.target).dataset || {};
-  if (ds.tclose) { $('toast').classList.remove('on'); tSticky = false; toastBack(); return; }
-  if (ds.retry && failed) { const fn = failed; failed = null; $('toast').classList.remove('on'); save(fn); return; }
+  if (ds.tclose) { if ($('toast').querySelector('[data-retry]')) failed = []; $('toast').classList.remove('on'); tSticky = false; toastBack(); return; }
+  if (ds.retry && failed.length) { const fns = failed; failed = []; $('toast').classList.remove('on'); fns.forEach(save); return; }
   if (ds.undo) { // ångra en nyss loggad rad, och säg vilken
     const id = ds.undo, x = db.log.find(y => y.id === id) || db.notes.find(y => y.id === id);
     save(d => { d.log = d.log.filter(x => x.id !== id); d.notes = d.notes.filter(x => x.id !== id); });

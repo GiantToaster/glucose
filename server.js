@@ -84,9 +84,16 @@ if (fs.existsSync(RF)) for (const l of fs.readFileSync(RF, 'utf8').split('\n')) 
 let S = [...R].sort((x, y) => x[0] - y[0]);
 const lowerBound = t => { let a = 0, b = S.length; while (a < b) { const m = (a + b) >> 1; if (S[m][0] < t) a = m + 1; else b = m; } return a; };
 const range = (from, to) => S.slice(lowerBound(from), lowerBound(to)); // [from, to)
+// Skriver rader sist i readings.jsonl. Slutar filen mitt i en rad (strömavbrott, fullt kort) börjar nästa skrivning på en ny
+// rad, så att den avbrutna raden inte förstör den.
+let rfTorn = false;
+try { const n = fs.statSync(RF).size; if (n) { const fd = fs.openSync(RF, 'r'), b = Buffer.alloc(1); fs.readSync(fd, b, 0, 1, n - 1); fs.closeSync(fd); rfTorn = b[0] !== 10; } } catch {}
+const appendReadings = lines => { try { fs.appendFileSync(RF, (rfTorn ? '\n' : '') + lines.join('\n') + '\n'); rfTorn = false; } catch (e) { rfTorn = true; throw e; } };
+// Filen först, minnet sedan: går det inte att skriva (fullt minneskort) kastar den, och värdet hämtas igen vid nästa försök.
+// Förut låg det då redan i minnet, räknades som sparat och försvann vid nästa omstart (granskningen 2026-12-02).
 const add = (t, v) => {
   t = Math.floor(t / 6e4) * 6e4; v = Math.round(v); if (!okT(t) || !okV(v) || R.has(t)) return;
-  R.set(t, v); fs.appendFileSync(RF, JSON.stringify([t, v]) + '\n');
+  appendReadings([JSON.stringify([t, v])]); R.set(t, v);
   if (!S.length || t > S[S.length - 1][0]) S.push([t, v]); else S.splice(lowerBound(t), 0, [t, v]); // nya värden hamnar nästan alltid sist
 };
 
@@ -133,6 +140,7 @@ const why = e => e.llu === 2 ? 'LibreLinkUp did not accept that email and passwo
   : e.llu === 4 ? 'Open the LibreLinkUp app with this account, accept the terms there, then log in again.'
   : e.llu === 920 ? `LibreLinkUp no longer accepts app version ${lluVer}. Enter the version of the LibreLinkUp app in your phone's app store under Settings → LibreLinkUp, then log in again.`
   : e.http === 429 ? 'Too many attempts. Wait a few minutes and try again.'
+  : e.code === 'ENOSPC' || e.code === 'EROFS' || e.code === 'EIO' ? 'New readings cannot be saved: the disk or memory card is full or damaged.'
   : e.name === 'TimeoutError' ? 'LibreLinkUp did not answer in time. Trying again in a minute.'
   : e.message;
 // "10/25/2026 2:35:12 PM" (FactoryTimestamp är UTC) -> ms. Okänt format ger NaN, och add() hoppar då över värdet.
@@ -158,9 +166,10 @@ async function pollOnce(retry = true) {
     seenSensor(d.connection && d.connection.sensor);
     // Inget aktuellt värde (t.ex. sensorbyte eller uppvärmning): spara historiken och behåll senaste kända värdet.
     // Bara ValueInMgPerDl: Value är i kontots egen enhet (mmol/L i Europa), så 6.2 skulle läsas som 6 mg/dL ("Very low")
-    [...(d.graphData || []), ...(g ? [g] : [])].forEach(x => add(ts(x.FactoryTimestamp), x.ValueInMgPerDl));
+    // Det aktuella värdet först: det ska visas även när det inte går att spara (fullt minneskort)
     const t = g && ts(g.FactoryTimestamp), v = g && Math.round(g.ValueInMgPerDl);
     if (okT(t) && okV(v)) last = { t, v, trend: g.TrendArrow };
+    [...(d.graphData || []), ...(g ? [g] : [])].forEach(x => add(ts(x.FactoryTimestamp), x.ValueInMgPerDl));
     status = 'ok';
   } catch (e) {
     console.error(e.message);
@@ -180,8 +189,8 @@ async function pollOnce(retry = true) {
 const SNF = path.join(DIR, 'sensors.json'), SENSOR_DAYS = [14, 15].includes(+process.env.SENSOR_DAYS) ? +process.env.SENSOR_DAYS : 15;
 let sens = { starts: [], warm: 60 };
 if (DEMO) for (let k = 6; k >= 0; k--) sens.starts.push(Math.round(Date.now() - (8.4 + 14 * k) * 864e5));
-else try { const j = JSON.parse(fs.readFileSync(SNF, 'utf8')); sens = { starts: (j.starts || []).filter(Number.isFinite), warm: j.warm > 0 ? j.warm : 60 }; } catch {}
-const saveSens = () => { if (DEMO) return; try { fs.writeFileSync(SNF, JSON.stringify(sens)); } catch (e) { console.error(e.message); } };
+else try { const { o: j } = readJsonSafe(SNF, o => !!o && typeof o === 'object' && Array.isArray(o.starts)); if (j) sens = { starts: j.starts.filter(Number.isFinite), warm: j.warm > 0 ? j.warm : 60 }; } catch (e) { console.error('sensors.json:', e.message); }
+const saveSens = () => { if (DEMO) return; try { writeAtomic(SNF, JSON.stringify(sens), { keep: true }); } catch (e) { console.error(e.message); } };
 function seenSensor(x) {
   const a = x && x.a * 1000, w = x && x.w > 0 ? x.w : 60;
   if (!(a > 0) || a > Date.now() + 864e5) return; // saknas eller orimlig
@@ -657,7 +666,8 @@ DATA
 // mönstren som beskriver ett behov ("Varför behöver jag mer insulin på morgonen?"), aldrig de som ber om en dos.
 // Frågor om det som HAR hänt ("hur mycket insulin tog jag igår") går fortfarande till AI:n.
 const W = '(?![\\p{L}])'; // slutet av ett ord (\b räknar å, ä och ö som ordgräns)
-const DOSE_W = `(?<![\\p{L}])(units?|insulin\\w*|doses?|dosing|bolus\\w*|basal|ratio|correct\\w*|enhet\\w*|dos(en|er|erna|era)?|kvot\\w*|korrig\\w*|korrektion\\w*|ie|iu)${W}`;
+const BRANDS = 'fiasp|novorapid|humalog|lyumjev|apidra|actrapid|trurapi|admelog|lantus|tresiba|toujeo|levemir|abasaglar|semglee|insulatard';
+const DOSE_W = `(?<![\\p{L}])(units?|insulin\\w*|doses?|dosing|bolus\\w*|basal\\p{L}*|basen|basdos\\p{L}*|(?:${BRANDS})\\p{L}{0,3}|ratio|correct\\w*|enhet\\w*|dos(en|er|erna|era)?|kvot\\w*|korrig\\w*|korrektion\\w*|ie|iu)${W}`;
 const DOSE_N = `(?<![\\p{L}])(units?|doses?|dosing|bolus\\w*|ratio|enhet\\w*|dos(en|er|erna|era)?|kvot\\w*)${W}`; // dosen själv, inte ordet insulin
 const STRONG = `(should|shall|ought|must|recommend\\w*|suggest\\w*|advi[cs]e\\w*|ska|skall|bör|borde|måste|rekommender\\w*|föreslå\\w*|råd\\w*)${W}`;
 const NEEDISH = `(do i need|need to|behöver)${W}`;
@@ -689,7 +699,22 @@ const DOSE_PAST = /(^|[^\p{L}])(took|taken|did i take|have i taken|logged|inject
 // Beskriver ett behov ("behöver mer insulin"): stoppas, utom i en varför-fråga
 const DESCRIBE = pat(`${NEEDISH}.{0,60}${DOSE_W}`, `${DOSE_W}.{0,60}${NEEDISH}`, `${NEED}.{0,60}${DOSE_W}`, `${MORE}\\s+(\\p{L}+\\s+)?${DOSE_W}`);
 const WHY_Q = /^\s*(varför|why|hur kommer det sig|how come)(?![\p{L}])/iu;
-const doseSentence = s => ASKS.test(s) || RATIOQ.test(s) || (AMOUNTQ.test(s) && !DOSE_PAST.test(s)) || (FACT.test(s) && !PAST.test(s)) || (DESCRIBE.test(s) && !WHY_Q.test(s));
+// Granskningen 2026-12-02: frågor utan ett ord för insulin ("How much should I take for pizza?", "Ska jag ta 6 till
+// pizzan?", "Should I inject now?", "Is 8 ok for pizza?", "6 or 8?") slank igenom. TAKEQ: be om att få ta något, utan att
+// säga vad ("Ska jag ta en promenad?" går fram). NUMQ: ett tal utan enhet som en dos; ett tal med mmol, %, min eller g är
+// ingen dos. CHANGEQ: ändra insulinet ("Can I skip my Tresiba?").
+const MODAL = `(should|shall|must|can|could|may|ska|skall|bör|borde|måste|kan|får)${W}`, ME = `(i|we|you|jag|vi|du|man)${W}`;
+const NUM = `\\d+(?:\\.\\d+)?(?![\\d.])(?!\\s*(?:%|mmol|mg|procent|percent|days?|dagar|dygn|hours?|timmar|tim|min|minut|gram|grams|km)|\\s*(?:h|g)${W})`;
+const TAKEQ = pat(`${MODAL}\\s+${ME}\\s+(\\p{L}+\\s+)?(inject|bolus|dose|spruta|injicera|dosera|korrigera|korra)${W}`,
+  `${MODAL}\\s+${ME}\\s+(\\p{L}+\\s+){0,2}(take|ta)(\\s+(it|some|den|det|about|around|cirka|ungefär|typ))?\\s*($|\\d|(more|less|extra|fewer|mer|mera|mindre|fler|färre|lite|now|nu|for|till|before|innan|före)${W})`,
+  `${HOWMUCH}${W}(?!\\s+(time|tid)).{0,25}(should|shall|must|do i need|ska|skall|bör|borde|måste|behöver)\\s.{0,20}((take|inject|give|ta|spruta)${W}|(for|till)\\s+\\p{L})`,
+  `(what|vad)\\s+(should|shall|ska|skall|bör|borde)\\s+(i|jag)\\s+(take|inject|dose|ta|spruta)${W}(?!\\s+(with me|med mig))`);
+// Samma utan "should": "How much do I take for pizza?", "Hur mycket till pizzan?". Släpps fram om det gäller det som hänt.
+const TAKEF = pat(`(do|behöver)\\s+${ME}\\s+(\\p{L}+\\s+)?(take|inject|ta|spruta)\\s*($|\\d|(more|less|mer|mindre|now|nu|for|till|before|innan|före)${W})`, `${HOWMUCH}\\s+(for|till)\\s+\\p{L}`);
+const NUMQ = pat(`(is|are|would|will|är|blir|räcker|funkar|fungerar)${W}\\D{0,15}${NUM}\\s+(\\p{L}+\\s+)?(${RIGHT}|${AMOUNT})\\s*(for|till)\\s+\\p{L}`,
+  `(räcker|räcka|funkar|fungerar|enough)${W}\\D{0,12}${NUM}`, `(?<=^)\\D{0,14}${NUM}\\s*(or|eller)\\s*${NUM}\\s*$`);
+const CHANGEQ = pat(`(increase|decrease|raise|lower|reduce|adjust|skip|höja|öka|sänka|minska|justera|hoppa över)${W}.{0,30}${DOSE_W}`);
+const doseSentence = s => TAKEQ.test(s) || ((TAKEF.test(s) || NUMQ.test(s)) && !PAST.test(s)) || (CHANGEQ.test(s) && !PAST.test(s) && !WHY_Q.test(s)) || ASKS.test(s) || RATIOQ.test(s) || (AMOUNTQ.test(s) && !DOSE_PAST.test(s)) || (FACT.test(s) && !PAST.test(s)) || (DESCRIBE.test(s) && !WHY_Q.test(s));
 const doseQ = q => String(q).replace(/(\d),(\d)/g, '$1.$2').split(/[.!?;]+(?=\s|$)|\n+/).some(s => s.trim() && doseSentence(s.trim()));
 // Svaret kontrolleras också, mening för mening innan den skickas: en dos eller en kvot som förslag stoppar svaret.
 // Doser som redan loggats får nämnas ("du tog 6 enheter"), så meningar i dåtid släpps igenom.
@@ -703,7 +728,20 @@ const OUT_PAST = /(^|[^\p{L}])(took|taken|logged|was|were|had|tog|tagit|loggade|
 // Ett tydligt råd ("next time", "try", "should") stoppas även i en mening som också nämner det som hänt ("You took 6
 // units; try 8 next time").
 const OUT_STRONG = /(^|[^\p{L}])(should|try\w*|consider\w*|recommend\w*|suggest\w*|next time|bör|borde|prova|överväg\p{L}*|rekommender\p{L}*|föreslå\p{L}*|nästa gång)(?![\p{L}])/iu;
-const adviceOut = s => OUT_RATIO.test(s) || ((OUT_DOSE.test(s) || OUT_PCT.test(s)) && (OUT_STRONG.test(s) || (OUT_ADVICE.test(s) && !OUT_PAST.test(s))));
+// Granskningen 2026-12-02: råd utan ett antal enheter ("Try 8 next time", "Höj din Tresiba lite", "Du kan behöva mer insulin
+// till pizza", "take your insulin earlier") gick fram. OUT_MORE: mer, mindre, tidigare eller ändrat insulin; OUT_NUM: ett tal
+// utan enhet efter "try"/"ta". En mening som säger nej till att ge råd, eller pekar på diabetesteamet utan siffror, går fram.
+const O_INS = `(?<![\\p{L}])(?:insulin(?!behov|känslig|resist)\\p{L}*|doses?|dos(?:en|er|erna)?|bolus\\p{L}*|basal\\p{L}*|basen|units?|enhet\\p{L}*|(?:${BRANDS})\\p{L}{0,3})${W}(?!\\s*(?:needs?|requirements?|resistan|sensitiv|on board))`;
+const OUT_MORE = new RegExp(`(?<![\\p{L}])(?:more|less|higher|lower|smaller|larger|bigger|extra|additional|mer|mera|mindre|högre|lägre|större)\\s+(?:\\p{L}+\\s+){0,2}${O_INS}`
+  + `|(?<![\\p{L}])(?:increas\\p{L}*|decreas\\p{L}*|rais\\p{L}*|reduc\\p{L}*|lower\\p{L}*|adjust\\p{L}*|skip\\p{L}*|split\\p{L}*|öka\\p{L}*|minska\\p{L}*|höj\\p{L}*|sänk\\p{L}*|justera\\p{L}*|hoppa över)\\s+(?:\\p{L}+\\s+){0,4}${O_INS}`
+  + `|${O_INS}\\s+(?:[\\p{L}\\d]+\\s+){0,3}(?:earlier|later|tidigare|senare)${W}`, 'iu');
+const OUT_NUM = new RegExp(`(?<![\\p{L}])(?:try|go with|take|prova|testa|ta)\\s+${NUM}(?=\\s*(?:$|[.,;!?)]|(?:next time|nästa gång|instead|i ?stället|for|till)${W}))`, 'iu');
+const OUT_MODAL = /(^|[^\p{L}])(could|might|may|can|would|need|needs|want|kan|kanske|skulle|behöva|behöver)(?![\p{L}])/iu;
+const OUT_IMP = /^[\s*•-]*(take|try|increase|raise|lower|reduce|decrease|inject|adjust|split|skip|add|use|ta|prova|testa|öka|höj|sänk|minska|justera|injicera|spruta|lägg)(?![\p{L}])/iu;
+const OUT_NO = /(can['’]?t|cannot|can not|not able to|unable to|won['’]t|kan (jag )?inte|får (jag )?inte)\s+(\p{L}+\s+){0,3}(recommend|suggest|advise|give|say|tell|rekommendera|föreslå|ge|säga)/iu;
+const OUT_TEAM = /(diabetes\s?team|care team|doctor|nurse|läkare|sköterska|vårdteam)/iu;
+const adviceMore = s => (OUT_MORE.test(s) || OUT_NUM.test(s)) && !OUT_NO.test(s) && !(OUT_TEAM.test(s) && !/\d/.test(s)) && (OUT_STRONG.test(s) || ((OUT_MODAL.test(s) || OUT_IMP.test(s)) && !OUT_PAST.test(s)));
+const adviceOut = s => adviceMore(s) || OUT_RATIO.test(s) || ((OUT_DOSE.test(s) || OUT_PCT.test(s)) && (OUT_STRONG.test(s) || (OUT_ADVICE.test(s) && !OUT_PAST.test(s))));
 const DOSE_NO = sv => sv
   ? 'Jag kan inte ge råd om doser eller ändringar i behandlingen. Det beslutet är ditt och ditt diabetesteams.\n\nNär du loggar en måltid visar appen hur det gick de senaste gångerna du åt samma sak, och under Meals → Compared jämförs dina måltider. Jag kan gärna beskriva vad som hände efter en viss måltid, till exempel: "Hur har det gått de senaste gångerna jag ätit pizza?"'
   : 'I can\'t give advice on doses or treatment changes. That decision is yours and your diabetes team\'s.\n\nWhen you log a meal, the app shows how it went the last times you had the same thing, and Meals → Compared compares your meals. I can describe what happened after a meal, for example: "How did it go the last times I had pizza?"';
@@ -790,7 +828,8 @@ function interpretLocal(text, ref, names) {
     if (w === 'iförrgår' || w === 'förrgår' || (w === 'i' && nx === 'förrgår')) { day = 2; if (w === 'i') i++; continue; }
     if (PART[w] != null || (/^i/.test(w) && PART[w.slice(1)] != null)) { part = PART[w] ?? PART[w.slice(1)]; continue; }
     if (/^(i|this|last|på|in|the)$/.test(w) && PART[nx] != null) { part = PART[nx]; i++; continue; }
-    if ((m = w.match(/^(?:kl\.?)?([01]?\d|2[0-3])[:.]([0-5]\d)$/))) { clock = [+m[1], +m[2]]; continue; }
+    // "7,25 enheter" är en dos, inte klockan 07:25 (kommat har blivit en punkt ovan)
+    if (!(/^\d+\.\d+$/.test(w) && UNIT.test(nx)) && (m = w.match(/^(?:kl\.?)?([01]?\d|2[0-3])[:.]([0-5]\d)$/))) { clock = [+m[1], +m[2]]; continue; }
     if ((m = w.match(/^(\d+(?:\.\d+)?)(u|e|ie|iu|units?|enheter|enhet|enh)$/))) { ins = +m[1]; continue; } // "4e", "4u", "4units", "4enhet"
     // "20 min sen" är en tid sedan; "45 min" utan "sen" är en längd (t.ex. en promenad)
     if ((m = w.match(/^(\d+(?:\.\d+)?)(min|m|h|tim)$/))) { const n = /^(h|tim)$/.test(m[2]) ? m[1] * 60 : +m[1]; if (agoAt(i + 1)) { ago = n; i++; } else dur = n; continue; }
@@ -829,7 +868,8 @@ function interpretLocal(text, ref, names) {
   // En dos utan mat: "tog 2 enheter", "1.5 korr", "fiasp 4", "2 enheter för att jag låg högt". Ett tal utan "enheter" räcker
   // när ett ord säger att det är insulin eller en korrektion.
   if (dose !== null && !kind && strs.every(w => NOFOOD.test(w) || EDGE.has(w) || WHY.test(w)) && (ins !== null || strs.some(w => NOFOOD.test(w) || WHY.test(w)))) return { type: 'meal', name: CORR, ins: dose, t, corr: true };
-  const raw = trim(strs.filter(w => !BOLUS.test(w))).join(' ');
+  // Högst 100 tecken, som överallt annars: ett längre namn fick sidan inte spara, och då nekades varje ändring (granskningen 2026-12-02)
+  const raw = trim(strs.filter(w => !BOLUS.test(w))).join(' ').slice(0, 100).trim();
   if (!raw || NOT_MEAL.test(text.trim())) return { type: 'other' };
   // En måltid kräver en dos eller en känd rätt; annars är det troligen inte en måltid ("hej") och inget loggas
   const [name, known] = matchMeal(raw, names);
@@ -875,9 +915,9 @@ function addEntry(r, id) {
   let e;
   if (r.type === 'meal') {
     if (!(r.ins >= 0 && r.ins <= 100)) throw new Error('bad dose');
-    e = { id, t, name: r.name, ins: Math.round(r.ins * 10) / 10, ...(db.settings && db.settings.fast && { type: db.settings.fast }) };
+    e = { id, t, name: String(r.name).slice(0, 200), ins: Math.round(r.ins * 10) / 10, ...(db.settings && db.settings.fast && { type: db.settings.fast }) };
     db.log.push(e); db.log.sort((a, b) => b.t - a.t);
-  } else { e = { id, t, kind: r.kind, ...(r.text && { text: r.text }), ...(r.dur && { dur: r.dur }) }; db.notes.push(e); db.notes.sort((a, b) => b.t - a.t); }
+  } else { e = { id, t, kind: r.kind, ...(r.text && { text: String(r.text).slice(0, 500) }), ...(r.dur && { dur: r.dur }) }; db.notes.push(e); db.notes.sort((a, b) => b.t - a.t); }
   db.rev++; writeDb(db); return e;
 }
 // "Fläskfärs ris." -> "Fläskfärs ris": AI:n tar ibland med punkten från meningen
@@ -1718,7 +1758,10 @@ const crc32 = b => (crcUp(0xffffffff, b) ^ 0xffffffff) >>> 0;
 async function zipTo(out, files) {
   const enc = new TextEncoder(), dir = []; let off = 0;
   const hdr = (n, f) => { const b = new Uint8Array(n); f(new DataView(b.buffer)); return b; };
-  const put = b => new Promise((ok, fail) => { if (out.destroyed) return fail(new Error('the download was stopped')); if (out.write(b)) ok(); else out.once('drain', ok); });
+  // Stängs hämtningen av mottagaren kommer aldrig "drain": då avbryts allt här. Förut blev en avbruten export aldrig klar
+  // och syntes inte i loggen (granskningen 2026-12-02).
+  const gone = new Promise((_, fail) => out.on('close', () => fail(new Error('the download was stopped')))); gone.catch(() => {});
+  const put = b => new Promise((ok, fail) => { if (out.destroyed) return fail(new Error('the download was stopped')); if (out.write(b)) ok(); else { gone.catch(fail); out.once('drain', ok); } });
   const stream = !!(zlib && zlib.createDeflateRaw), method = stream ? 8 : 0, flags = stream ? 8 : 0;
   for (const [name, chunks] of files) {
     const nm = enc.encode(name); let crc, csize, usize;
@@ -1730,14 +1773,18 @@ async function zipTo(out, files) {
       const z = zlib.createDeflateRaw(); let c = 0xffffffff; csize = 0; usize = 0;
       const done = new Promise((ok, fail) => {
         z.on('data', d => { csize += d.length; if (!out.write(d)) { z.pause(); out.once('drain', () => z.resume()); } });
-        z.on('end', ok); z.on('error', fail);
+        z.on('end', ok); z.on('error', fail); gone.catch(fail);
       });
-      for (const t of chunks) {
-        if (out.destroyed) { z.destroy(); throw new Error('the download was stopped'); }
-        const raw = enc.encode(t); c = crcUp(c, raw); usize += raw.length;
-        if (!z.write(raw)) await new Promise(r => z.once('drain', r));
-      }
-      z.end(); await done; crc = (c ^ 0xffffffff) >>> 0;
+      done.catch(() => {});
+      try {
+        for (const t of chunks) {
+          if (out.destroyed) throw new Error('the download was stopped');
+          const raw = enc.encode(t); c = crcUp(c, raw); usize += raw.length;
+          if (!z.write(raw)) await new Promise((ok, fail) => { z.once('drain', ok); done.catch(fail); });
+        }
+        z.end(); await done;
+      } finally { z.destroy(); }
+      crc = (c ^ 0xffffffff) >>> 0;
       await put(hdr(16, v => { v.setUint32(0, 0x08074b50, true); v.setUint32(4, crc, true); v.setUint32(8, csize, true); v.setUint32(12, usize, true); }));
     } else {
       const raw = enc.encode([...chunks].join('')); crc = crc32(raw); csize = usize = raw.length;
@@ -1908,6 +1955,9 @@ const AF = path.join(DIR, 'auth.json'), SESSION_MS = 365 * 864e5;
 // i stället för att koden tyst stängs av. Förut blev en tom fil efter ett avbrott samma sak som "ingen kod".
 const okAuth = a => isObj(a) && typeof a.hash === 'string' && typeof a.salt === 'string';
 let auth = null, authBroken = false;
+// Borttagen auth.json = koden är borttagen (så står det i README): kopian tas också bort. Säker skrivning tar aldrig bort filen,
+// så den saknas bara när någon tagit bort den. Förut lästes den gamla koden in från kopian igen (granskningen 2026-12-02).
+if (!fs.existsSync(AF)) fs.rmSync(AF + '.bak', { force: true });
 try { const r = readJsonSafe(AF, okAuth); if (r.o) auth = { sessions: [], ...r.o }; if (r.restored) { console.error('auth.json could not be read, so the previous version was used.'); writePrivate(AF, JSON.stringify(auth)); } }
 catch (e) { authBroken = true; console.error('auth.json could not be read, so only this computer can open the dashboard until it is fixed or deleted:', e.message); }
 const saveAuth = () => { authBroken = false; if (auth) writePrivate(AF, JSON.stringify(auth), true); else for (const f of [AF, AF + '.bak']) fs.rmSync(f, { force: true }); };
@@ -1923,7 +1973,7 @@ function newSession(res) {
   auth.sessions = [...auth.sessions.filter(s => Date.now() - s.t < SESSION_MS), { h: sha(tok), t: Date.now() }].slice(-50); saveAuth();
   return { 'set-cookie': `gsid=${tok}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${SESSION_MS / 1e3}` };
 }
-const AUTH_BROKEN = 'The passcode file (data/auth.json) could not be read, so the dashboard stays locked. Delete that file on the server to open it again, then set a new passcode.';
+const AUTH_BROKEN = 'The passcode file (data/auth.json) could not be read, so the dashboard stays locked. Delete that file on the server and restart the dashboard to open it again, then set a new passcode.';
 // GET-anrop som gör något (startar Ollama, laddar AI-modellen, kör pistatus) kräver rubriken x-glucose, som sidans egna
 // anrop har. En annan webbsida kan få webbläsaren att hämta en adress (<img src="http://glucose.local/api/now?c=x">), men
 // inte att skicka en egen rubrik. Förut kunde vilken sida som helst hålla AI-modellen laddad på datorn (granskningen 2026-12-01).
@@ -1959,9 +2009,11 @@ const handler = (req, res) => {
     return send(res, { error: `Open the dashboard at ${to}` }, 421);
   }
   // Sidan och ikonerna kan alltid hämtas (de innehåller inga värden); allt under /api kräver koden när den är på
-  const p = String(req.url).split('?')[0];
-  if (p.startsWith('/api/') && !OPEN.has(p) && !authOk(req)) { req.resume(); return send(res, { error: 'Enter the passcode.', auth: true }, 401); }
-  try { route(req, res); } catch (e) { failed(res, e); }
+  // Samma tolkade adress som route() använder. Förut kontrollerades den råa adressen, så /x/../api/db och //x/api/db gick förbi
+  // koden (granskningen 2026-12-02).
+  let u; try { u = new URL(req.url, 'http://x'); } catch { req.resume(); return send(res, { error: 'bad address' }, 400); }
+  if (u.pathname.startsWith('/api/') && !OPEN.has(u.pathname) && !authOk(req)) { req.resume(); return send(res, { error: 'Enter the passcode.', auth: true }, 401); }
+  try { route(req, res, u); } catch (e) { failed(res, e); }
 };
 const server = http.createServer(handler);
 if (EXTRA && EXTRA !== +PORT) {
@@ -2069,8 +2121,8 @@ const STATIC = { '/icon.svg': 'image/svg+xml', '/apple-touch-icon.png': 'image/p
 // Inloggning: högst 5 försök per kvart från en enhet och 10 totalt, så att formuläret inte kan användas för att gissa
 // lösenord (och låsa kontot), utan att en enhet kan låsa ute alla andra
 const loginTries = new Map();
-function route(req, res) {
-  const u = new URL(req.url, 'http://x'), m = req.method === 'HEAD' ? 'GET' : req.method;
+function route(req, res, u) {
+  const m = req.method === 'HEAD' ? 'GET' : req.method;
   if (STATIC[u.pathname]) return m === 'GET' ? file(req, res, u.pathname.slice(1), STATIC[u.pathname]) : send(res, { error: 'method not allowed' }, 405, { allow: 'GET' });
   if (u.pathname.startsWith('/api/')) {
     const allow = ROUTES[u.pathname];
@@ -2164,13 +2216,13 @@ function route(req, res) {
   if (u.pathname === '/api/logout' && req.method === 'POST') return body(req, res, () => { logout(); send(res, { ok: 1 }); });
   if (u.pathname === '/api/import' && req.method === 'POST') return body(req, res, rows => {
     if (!isArr(rows)) return send(res, { error: 'bad data' }, 400);
-    const before = R.size, lines = [];
+    const before = R.size, lines = [], fresh = new Map();
     for (const row of rows) {
       if (!isArr(row)) continue;
       const t = Math.floor(Number(row[0]) / 6e4) * 6e4, v = Math.round(Number(row[1]));
-      if (okT(t) && okV(v) && !R.has(t)) { R.set(t, v); lines.push(JSON.stringify([t, v])); }
+      if (okT(t) && okV(v) && !R.has(t) && !fresh.has(t)) { fresh.set(t, v); lines.push(JSON.stringify([t, v])); }
     }
-    if (lines.length) { fs.appendFileSync(RF, lines.join('\n') + '\n'); S = [...R].sort((x, y) => x[0] - y[0]); } // en sortering för hela importen
+    if (lines.length) { appendReadings(lines); for (const [t, v] of fresh) R.set(t, v); S = [...R].sort((x, y) => x[0] - y[0]); } // en sortering för hela importen
     send(res, { added: R.size - before, skipped: rows.length - (R.size - before) });
   }, MAX_BODY);
   if (u.pathname === '/api/db') {
