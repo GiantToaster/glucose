@@ -400,7 +400,7 @@ dialog::backdrop{background:rgba(5,8,10,.55);backdrop-filter:blur(3px)}
 .yrst{display:flex;flex-wrap:wrap;gap:6px 24px;font-size:var(--fs-sm);color:var(--mut);margin-top:12px}.yrst b{color:var(--fg);font-variant-numeric:tabular-nums}
 .dhist{margin:4px 0 12px}.dhist h4{margin:0 0 6px;font-size:var(--fs-lg);font-weight:600;color:var(--fg)}
 .dhist table{width:100%;max-width:560px;border-collapse:collapse;font-size:var(--fs-sm)}.dhist th,.dhist td{text-align:right;padding:5px 6px;border-bottom:1px solid var(--bd)}.dhist th{font-weight:500;color:var(--mut)}
-.dhist th:first-child,.dhist td:first-child{text-align:left}.dhist tr.cur td{background:var(--sub);font-weight:600}.dhist tr.cur .mut{font-weight:400}.dhist p{margin:6px 0 0;font-size:var(--fs-sm)}
+.dhist th:first-child,.dhist td:first-child{text-align:left}.dhist tr.cur td{background:var(--sub);font-weight:600}.dhist tr.cur .mut{font-weight:400}.dhist tr.ghon td{background:color-mix(in srgb,var(--meal) 18%,var(--card))}.dhist tr.ghon td:first-child{box-shadow:inset 3px 0 var(--meal)}.dhist p{margin:6px 0 0;font-size:var(--fs-sm)}
 .lowv{color:var(--low)}#mwarn:empty,#mhint:empty{display:none}#mhint{margin:0;font-size:var(--fs-sm)}#mwarn{font-size:var(--fs-sm)}#mwarn>div+div{margin-top:4px}
 .warn{padding:10px 14px;border-radius:10px;border:1px solid var(--high);background:color-mix(in srgb,var(--high) 12%,transparent)}.warn.low{border-color:var(--low);background:color-mix(in srgb,var(--low) 12%,transparent)}
 .login{max-width:440px;margin:12px auto}.login .dl{padding:4px}.chk{display:inline-flex;align-items:center;gap:8px;cursor:pointer;min-height:24px}.chk input{width:16px;height:16px;margin:0}
@@ -1439,19 +1439,22 @@ function ghostHTML(m) {
   let sv = `<rect x="${l}" y="${Y(THI).toFixed(1)}" width="${(w - l - r).toFixed(1)}" height="${(Y(TLO) - Y(THI)).toFixed(1)}" style="fill:color-mix(in srgb,var(--ok) 9%,transparent)"/>`;
   for (const v of [TLO, THI]) sv += `<text x="${l - 5 * z}" y="${(Y(v) + 4 * z).toFixed(1)}" text-anchor="end" style="fill:var(--ok);font-weight:600">${v}</text>`;
   for (const t of [0, 60, 120, 180]) sv += `<line x1="${X(t)}" x2="${X(t)}" y1="${T}" y2="${h - B}" stroke="var(--bd)"${t ? ' stroke-dasharray="2 4"' : ''}/><text x="${X(t)}" y="${h - 5 * z}" text-anchor="${t ? t === 180 ? 'end' : 'middle' : 'start'}">${t ? t / 60 + ' h' : 'Meal'}</text>`;
+  // Raden i tabellen under markeras medan man pekar på kurvan (data-g). Den här gångens bredare, osynliga linje ligger underst,
+  // så att de grå linjerna går att peka på även där de korsar den.
+  sv += `<g data-g="${esc(m.id)}"><path d="${path(me.pts)}" fill="none" stroke="transparent" stroke-width="${10 * z}"/></g>`;
   for (const x of others) {
     const ps = curv[x.id].pts, pk = ps.filter(p => p[0] >= 0).reduce((a, p) => p[1] > a[1] ? p : a, [0, 0]);
-    sv += `<g class="gh"><path class="ghv" d="${path(ps)}"/><path d="${path(ps)}" fill="none" stroke="transparent" stroke-width="${10 * z}"/><title>${dshort(x.t)} ${hhmm(x.t)}: peak ${f1(mm(pk[1]))} after ${dur(pk[0] * 6e4)}</title></g>`;
+    sv += `<g class="gh" data-g="${esc(x.id)}"><path class="ghv" d="${path(ps)}"/><path d="${path(ps)}" fill="none" stroke="transparent" stroke-width="${10 * z}"/><title>${dshort(x.t)} ${hhmm(x.t)}: peak ${f1(mm(pk[1]))} after ${dur(pk[0] * 6e4)}</title></g>`;
   }
   // Det typiska förloppet: medianen var 6:e minut av de andra gångerna, där minst tre har ett värde
   let med = '';
   if (others.length >= 3) {
     const at = (ps, t) => { let b = null; for (const p of ps) if (Math.abs(p[0] - t) <= 8 && (!b || Math.abs(p[0] - t) < Math.abs(b[0] - t))) b = p; return b && b[1]; }, mp = [];
     for (let t = 0; t <= 180; t += 6) { const vs = others.map(x => at(curv[x.id].pts, t)).filter(v => v != null).sort((a, b) => a - b); if (vs.length >= 3) mp.push([t, vs.length % 2 ? vs[vs.length >> 1] : (vs[vs.length / 2 - 1] + vs[vs.length / 2]) / 2]); }
-    if (mp.length > 3) { med = path(mp); sv += `<path d="${med}" fill="none" stroke="var(--fg)" stroke-width="1.6" stroke-dasharray="5 4" opacity=".7"/>`; }
+    if (mp.length > 3) { med = path(mp); sv += `<path d="${med}" pointer-events="none" fill="none" stroke="var(--fg)" stroke-width="1.6" stroke-dasharray="5 4" opacity=".7"/>`; }
   }
   const mine = me.pts.filter(p => p[0] >= -4), e = mine[mine.length - 1];
-  sv += `<path d="${path(mine)}" fill="none" stroke="var(--fg)" stroke-width="${2.6 * z}" stroke-linecap="round" stroke-linejoin="round"/>`;
+  sv += `<path d="${path(mine)}" pointer-events="none" fill="none" stroke="var(--fg)" stroke-width="${2.6 * z}" stroke-linecap="round" stroke-linejoin="round"/>`;
   if (e && e[0] >= 0) sv += `<circle cx="${X(e[0]).toFixed(1)}" cy="${Y(mm(e[1])).toFixed(1)}" r="${4.5 * z}" style="fill:${col(mm(e[1]))}" stroke="var(--card)" stroke-width="2"/>`;
   const live = !out[m.id].done, say = `Glucose for 3 hours after ${m.name}: this time${live ? ' so far' : ''} and ${others.length} earlier ${others.length === 1 ? 'time' : 'times'}. The same numbers are in the table below.`;
   return `<div class="ghost">${head}<div class="ghc"><svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${esc(say)}">${sv}</svg></div>`
@@ -1465,7 +1468,7 @@ function pastTimes(m) {
   if (!hs.some(x => x.id !== m.id)) return '';
   const v = p => p ? `<td style="color:${col(mm(p[1]))}">${f1(mm(p[1]))}</td>` : '<td>–</td>';
   const rows = hs.map(x => { const o = out[x.id], me = x.id === m.id;
-    return `<tr${me ? ' class="cur"' : ''}><td>${dshort(x.t)} ${hhmm(x.t)}${me ? ` <span class="mut">${o.done ? 'this one' : 'so far'}</span>` : ''}</td><td>${Number.isFinite(x.ins) ? Math.round(x.ins * 10) / 10 : '–'}</td>${v(o.b)}${v(o.pk)}${v(o.lo)}</tr>`; }).join('');
+    return `<tr data-gr="${esc(x.id)}"${me ? ' class="cur"' : ''}><td>${dshort(x.t)} ${hhmm(x.t)}${me ? ` <span class="mut">${o.done ? 'this one' : 'so far'}</span>` : ''}</td><td>${Number.isFinite(x.ins) ? Math.round(x.ins * 10) / 10 : '–'}</td>${v(o.b)}${v(o.pk)}${v(o.lo)}</tr>`; }).join('');
   return `<div class="dhist"><h4>Times with ${esc(m.name)}</h4><table><caption class="sr">Times with ${esc(m.name)}, this one marked: units taken, glucose at the start, the peak and the lowest within 3 hours</caption><thead><tr><th>When</th><th>Units</th><th>Start</th><th>Peak</th><th>Lowest</th></tr></thead><tbody>${rows}</tbody></table>`
     + `<p class="mut">Most recent first. Peak and lowest are within 3 hours after eating.</p></div>`;
 }
@@ -1763,6 +1766,10 @@ function save(fn) {
 // kort animation): förut scrollade sidan upp till grafen och "Back to list" tillbaka ner. detOn = redan utfälld.
 const mdetEl = $('mdet');
 let detOn = false;
+// Pekar man på en kurva markeras samma gång i tabellen under
+const ghRow = id => mdetEl.querySelectorAll('tr[data-gr]').forEach(r => r.classList.toggle('ghon', r.dataset.gr === id));
+mdetEl.addEventListener('pointerover', e => { const g = e.target.closest('[data-g]'); ghRow(g ? g.dataset.g : null); });
+mdetEl.addEventListener('pointerleave', () => ghRow(null));
 function placeDet() {
   const slot = $('detslot'), target = slot ? slot.querySelector('.foldin') : $('dethome');
   if (slot && detOn) slot.querySelector('.fold').classList.add('on');
