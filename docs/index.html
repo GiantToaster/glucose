@@ -390,7 +390,7 @@ dialog::backdrop{background:rgba(5,8,10,.55);backdrop-filter:blur(3px)}
 /* Spökkurvorna i måltidens detaljvy */
 .ghost{margin:4px 0 14px;display:grid;gap:8px;max-width:760px}.ghh{display:flex;align-items:center;justify-content:space-between;gap:12px}.ghh h4{margin:0;font-size:var(--fs-lg);font-weight:600;color:var(--fg)}
 .ghc svg{display:block;max-width:100%;height:auto}.ghc.mut{padding:24px 0}
-.gh .ghv{stroke:var(--mut);opacity:.5;stroke-width:1.5;fill:none}.gh:hover .ghv{stroke:var(--meal);opacity:1;stroke-width:2.5}
+.gh .ghv{stroke:var(--mut);opacity:.5;stroke-width:1.5;fill:none}.gh:hover .ghv{stroke:var(--meal);opacity:1;stroke-width:2.5}.ghme:hover~.ghmv{stroke:var(--meal)}
 .ghlg{display:flex;flex-wrap:wrap;gap:4px 16px;font-size:var(--fs-sm);color:var(--mut)}.ghlg i{display:inline-block;width:16px;border-top:2px solid var(--mut);vertical-align:4px;margin-right:6px}
 .ghlg i.l1{border-top:3px solid var(--fg)}.ghlg i.l2{opacity:.6}.ghlg i.l3{border-top:2px dashed var(--fg);opacity:.75}
 /* Året under Insights: en ruta per dag */
@@ -400,7 +400,7 @@ dialog::backdrop{background:rgba(5,8,10,.55);backdrop-filter:blur(3px)}
 .yrst{display:flex;flex-wrap:wrap;gap:6px 24px;font-size:var(--fs-sm);color:var(--mut);margin-top:12px}.yrst b{color:var(--fg);font-variant-numeric:tabular-nums}
 .dhist{margin:4px 0 12px}.dhist h4{margin:0 0 6px;font-size:var(--fs-lg);font-weight:600;color:var(--fg)}
 .dhist table{width:100%;max-width:560px;border-collapse:collapse;font-size:var(--fs-sm)}.dhist th,.dhist td{text-align:right;padding:5px 6px;border-bottom:1px solid var(--bd)}.dhist th{font-weight:500;color:var(--mut)}
-.dhist th:first-child,.dhist td:first-child{text-align:left}.dhist tr.cur td{background:var(--sub);font-weight:600}.dhist tr.cur .mut{font-weight:400}.dhist tr.ghon td{background:color-mix(in srgb,var(--meal) 18%,var(--card))}.dhist tr.ghon td:first-child{box-shadow:inset 3px 0 var(--meal)}.dhist p{margin:6px 0 0;font-size:var(--fs-sm)}
+.dhist th:first-child,.dhist td:first-child{text-align:left}.dhist tr.cur td{background:var(--sub);font-weight:600}.dhist tr.cur .mut{font-weight:400}.dhist tr.ghon td{background:color-mix(in srgb,var(--meal) 18%,var(--card))}.dhist p{margin:6px 0 0;font-size:var(--fs-sm)}
 .lowv{color:var(--low)}#mwarn:empty,#mhint:empty{display:none}#mhint{margin:0;font-size:var(--fs-sm)}#mwarn{font-size:var(--fs-sm)}#mwarn>div+div{margin-top:4px}
 .warn{padding:10px 14px;border-radius:10px;border:1px solid var(--high);background:color-mix(in srgb,var(--high) 12%,transparent)}.warn.low{border-color:var(--low);background:color-mix(in srgb,var(--low) 12%,transparent)}
 .login{max-width:440px;margin:12px auto}.login .dl{padding:4px}.chk{display:inline-flex;align-items:center;gap:8px;cursor:pointer;min-height:24px}.chk input{width:16px;height:16px;margin:0}
@@ -1441,7 +1441,7 @@ function ghostHTML(m) {
   for (const t of [0, 60, 120, 180]) sv += `<line x1="${X(t)}" x2="${X(t)}" y1="${T}" y2="${h - B}" stroke="var(--bd)"${t ? ' stroke-dasharray="2 4"' : ''}/><text x="${X(t)}" y="${h - 5 * z}" text-anchor="${t ? t === 180 ? 'end' : 'middle' : 'start'}">${t ? t / 60 + ' h' : 'Meal'}</text>`;
   // Raden i tabellen under markeras medan man pekar på kurvan (data-g). Den här gångens bredare, osynliga linje ligger underst,
   // så att de grå linjerna går att peka på även där de korsar den.
-  sv += `<g data-g="${esc(m.id)}"><path d="${path(me.pts)}" fill="none" stroke="transparent" stroke-width="${10 * z}"/></g>`;
+  sv += `<g class="ghme" data-g="${esc(m.id)}"><path d="${path(me.pts)}" fill="none" stroke="transparent" stroke-width="${10 * z}"/></g>`;
   for (const x of others) {
     const ps = curv[x.id].pts, pk = ps.filter(p => p[0] >= 0).reduce((a, p) => p[1] > a[1] ? p : a, [0, 0]);
     sv += `<g class="gh" data-g="${esc(x.id)}"><path class="ghv" d="${path(ps)}"/><path d="${path(ps)}" fill="none" stroke="transparent" stroke-width="${10 * z}"/><title>${dshort(x.t)} ${hhmm(x.t)}: peak ${f1(mm(pk[1]))} after ${dur(pk[0] * 6e4)}</title></g>`;
@@ -1454,7 +1454,7 @@ function ghostHTML(m) {
     if (mp.length > 3) { med = path(mp); sv += `<path d="${med}" pointer-events="none" fill="none" stroke="var(--fg)" stroke-width="1.6" stroke-dasharray="5 4" opacity=".7"/>`; }
   }
   const mine = me.pts.filter(p => p[0] >= -4), e = mine[mine.length - 1];
-  sv += `<path d="${path(mine)}" pointer-events="none" fill="none" stroke="var(--fg)" stroke-width="${2.6 * z}" stroke-linecap="round" stroke-linejoin="round"/>`;
+  sv += `<path class="ghmv" d="${path(mine)}" pointer-events="none" fill="none" stroke="var(--fg)" stroke-width="${2.6 * z}" stroke-linecap="round" stroke-linejoin="round"/>`;
   if (e && e[0] >= 0) sv += `<circle cx="${X(e[0]).toFixed(1)}" cy="${Y(mm(e[1])).toFixed(1)}" r="${4.5 * z}" style="fill:${col(mm(e[1]))}" stroke="var(--card)" stroke-width="2"/>`;
   const live = !out[m.id].done, say = `Glucose for 3 hours after ${m.name}: this time${live ? ' so far' : ''} and ${others.length} earlier ${others.length === 1 ? 'time' : 'times'}. The same numbers are in the table below.`;
   return `<div class="ghost">${head}<div class="ghc"><svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${esc(say)}">${sv}</svg></div>`
