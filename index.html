@@ -1353,14 +1353,15 @@ function ghostHTML(m) {
     + `<div class="ghlg" aria-hidden="true"><span><i class="l1"></i>This time${live ? ' (so far)' : ''}</span><span><i class="l2"></i>Earlier times (${others.length})</span>${med ? '<span><i class="l3"></i>Typical</span>' : ''}<span>${coarse() ? 'The times are in the table below' : 'Point at a grey line to see when'}</span></div></div>`;
 }
 // Den måltid som visas står med i tabellen, markerad, så att man ser den bredvid de andra gångerna (pågår den fortfarande:
-// "so far"). Tabellen visas bara när det finns andra gånger att jämföra med.
+// "so far"). Tabellen visas bara när det finns andra gånger att jämföra med. Kolumnen "Units" (det man själv tog) lades till
+// på användarens begäran 2026-12-02, som "Avg units" under Compared: bara fakta, inget råd.
 function pastTimes(m) {
   const k = nkey(m.name), hs = db.log.filter(x => nkey(x.name) === k && out[x.id] && (out[x.id].done || x.id === m.id)).slice(0, 9);
   if (!hs.some(x => x.id !== m.id)) return '';
   const v = p => p ? `<td style="color:${col(mm(p[1]))}">${f1(mm(p[1]))}</td>` : '<td>–</td>';
   const rows = hs.map(x => { const o = out[x.id], me = x.id === m.id;
-    return `<tr${me ? ' class="cur"' : ''}><td>${dshort(x.t)} ${hhmm(x.t)}${me ? ` <span class="mut">${o.done ? 'this one' : 'so far'}</span>` : ''}</td>${v(o.b)}${v(o.pk)}${v(o.lo)}</tr>`; }).join('');
-  return `<div class="dhist"><h4>Times with ${esc(m.name)}</h4><table><caption class="sr">Times with ${esc(m.name)}, this one marked: glucose at the start, the peak and the lowest within 3 hours</caption><thead><tr><th>When</th><th>Start</th><th>Peak</th><th>Lowest</th></tr></thead><tbody>${rows}</tbody></table>`
+    return `<tr${me ? ' class="cur"' : ''}><td>${dshort(x.t)} ${hhmm(x.t)}${me ? ` <span class="mut">${o.done ? 'this one' : 'so far'}</span>` : ''}</td><td>${Number.isFinite(x.ins) ? Math.round(x.ins * 10) / 10 : '–'}</td>${v(o.b)}${v(o.pk)}${v(o.lo)}</tr>`; }).join('');
+  return `<div class="dhist"><h4>Times with ${esc(m.name)}</h4><table><caption class="sr">Times with ${esc(m.name)}, this one marked: units taken, glucose at the start, the peak and the lowest within 3 hours</caption><thead><tr><th>When</th><th>Units</th><th>Start</th><th>Peak</th><th>Lowest</th></tr></thead><tbody>${rows}</tbody></table>`
     + `<p class="mut">Most recent first. Peak and lowest are within 3 hours after eating.</p></div>`;
 }
 // Raden under en måltid i Compared: en cell över hela bredden med listan i en .fold (on = redan utfälld)
