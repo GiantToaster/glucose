@@ -838,9 +838,14 @@ function numWords(tk) {
   }
   return tk;
 }
+// En klocktid som inte finns ("kl 25", "kl 18:75", "25:00"): förut ignorerades den och måltiden loggades på nuvarande tid,
+// utan att det syntes. Nu loggas inget, och svaret säger varför. Ett tal efter "kl" följt av en enhet är en dos ("at 7.5 units").
+const okClock = w => { const m = String(w).replace(/^kl\.?/, '').match(/^(\d{1,2})(?:[:.](\d{2}))?$/); return !!m && +m[1] < 24 && (m[2] === undefined || +m[2] < 60); };
+const badClock = tk => tk.find((w, i) => !UNIT.test(tk[i + 1] || '') && ((/^(kl\.?|klockan|at)$/.test(tk[i - 1] || '') && /^\d{1,2}(?:[:.]\d{1,2})?$/.test(w)) || /^(?:kl\.?)?\d{1,2}:\d{1,2}$/.test(w)) && !okClock(w));
 function interpretLocal(text, ref, names) {
   // Skiljetecken bort, men inte decimalpunkten i 7.5 ("ris." -> "ris")
   const tk = numWords(text.toLowerCase().replace(/(\d),(\d)/g, '$1.$2').replace(/[,;!?]+|\.(?!\d)/g, ' ').split(/\s+/).filter(Boolean));
+  const bad = badClock(tk); if (bad) return { type: 'badtime', when: bad.replace(/^kl\.?/, '') };
   let ins = null, ago = null, clock = null, dur = null, day = 0, part = null; const words = [], agoAt = k => AGO.test(tk[k] || '');
   for (let i = 0; i < tk.length; i++) {
     const w = tk[i], nx = tk[i + 1] || ''; let m;
@@ -906,13 +911,14 @@ function interpretLocal(text, ref, names) {
 }
 async function interpret(text, ref) {
   const names = mealNames(readDb()), L = interpretLocal(text, ref, names);
-  if (L.corr || L.kind === 'Long-acting') return { ...L, via: 'rule' }; // en dos utan mat är entydig; AI:n behövs inte (och gjorde en anteckning av den)
+  if (L.corr || L.kind === 'Long-acting' || L.type === 'badtime') return { ...L, via: 'rule' }; // en dos utan mat är entydig; AI:n behövs inte (och gjorde en anteckning av den)
   let o;
   try {
     const r = await ollama({ stream: false, format: INTERPRET_SCHEMA, options: { temperature: 0 }, messages: [{ role: 'system', content: INTERPRET(names) }, { role: 'user', content: text }] }, AbortSignal.timeout(45e3));
     const j = await r.json(); logTokens('interpret', j); o = JSON.parse(j.message.content);
   } catch (e) { console.error('Reading the text with the simple reader:', aiErr(e)); return { ...L, via: 'simple' }; }
   const c = typeof o.clock === 'string' && o.clock.match(/^(\d{1,2})[:.](\d{2})$/);
+  if (c && !(+c[1] < 24 && +c[2] < 60)) return { type: 'badtime', when: o.clock, via: 'ai' };
   // "igår kl 19": klockslaget den dagen. Utan klockslag och "för X min sen" gäller den enkla tolkarens tid, som redan
   // förstår "igår", "i morse" och "i kväll"; har bara AI:n hittat dagen flyttas tiden så många dygn bakåt.
   const dago = Number.isFinite(o.days_ago) && o.days_ago >= 1 && o.days_ago <= 7 ? Math.round(o.days_ago) : 0;
@@ -1713,6 +1719,7 @@ async function tgHandle(u) {
     : Object.keys(tg.sameQ || {}).length ? 'Answer that question with the buttons under it: <b>Same</b> or <b>New meal</b>.'
     : 'There is no open question right now. Send the meal again, for example <i>pizza 7,5 enheter</i>.');
   const r = await interpret((text.startsWith(FAV) ? text.slice(FAV.length) : text).slice(0, 300), m.date * 1000);
+  if (r.type === 'badtime') return tgSay(`<i>${he(r.when)}</i> is not a time of day, so nothing was logged. Send it again with a time like <i>kl 19:30</i>, or without a time to log it now.`);
   if (r.type === 'other') {
     // "chopchop?" eller "kyckling" som inte blev en måltid: visa de rätter man loggat som passar, så är det ett tryck att logga
     // Inte för frågor, hälsningar och ja/nej ("vad åt jag?", "hej", ett sent "ja" på en fråga som gått ut)
@@ -2293,6 +2300,7 @@ function route(req, res, u) {
       if (typeof text !== 'string' || !text.trim() || text.length > 300) return send(res, { error: 'Type what you ate, e.g. pizza 7.5 units' }, 400);
       r = await interpret(text.trim(), Date.now());
       if (r.type === 'other') return send(res, { error: 'That doesn\'t look like a meal, a dose or a note. Try: pizza 7.5 units' }, 422);
+      if (r.type === 'badtime') return send(res, { error: `${r.when} is not a time of day, so nothing was logged. Write a time like 19:30, or leave it out to log it now.` }, 422);
       // Liknar en rätt man loggat förut med ett annat namn: fråga först. Frågan sparas i minnet (de 20 senaste, ett dygn,
       // som i Telegram).
       const sm = sameAs(r);
