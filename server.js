@@ -817,9 +817,30 @@ const BOLUS = /^(fiasp|novorapid|humalog|lyumjev|apidra|actrapid|trurapi|admelog
 const PART = { morse: 8, morning: 8, förmiddag: 10, förmiddagen: 10, eftermiddag: 15, eftermiddagen: 15, afternoon: 15, kväll: 20, kvällen: 20, evening: 20, tonight: 20, natt: 3, natten: 3, night: 3 };
 // Frågor och hälsningar är aldrig måltider ("hej", "hur ligger jag?") när den enkla tolkaren används utan AI
 const NOT_MEAL = /\?\s*$|^(hej|hejsan|hallå|tja|tjena|tack|hi|hello|hey|thanks|ok|okej|hur|vad|när|varför|vilken|vilka|how|what|when|why|which|is|am|are|do|does|can)(?![\p{L}\d])/iu; // inte \b: den räknar å/ä/ö som ordgräns, så "okänd rätt" lästes som "ok"
+// Talord, som diktering ofta skriver ("pizza fem enheter", "fyra och en halv enhet", "för tjugo minuter sen", "klockan
+// sju"). Förut blev "pizza fem enheter" en rätt med det namnet, och boten ber själv folk att diktera. Bara när ordet står
+// före en enhet eller en tid, eller efter "kl"/"klockan"/"at", så att "en macka" och "två öl" är som förut.
+const NUMW = Object.fromEntries(['noll zero', 'en ett one', 'två two', 'tre three', 'fyra four', 'fem five', 'sex six', 'sju seven', 'åtta eight', 'nio nine', 'tio ten',
+  'elva eleven', 'tolv twelve', 'tretton thirteen', 'fjorton fourteen', 'femton fifteen', 'sexton sixteen', 'sjutton seventeen', 'arton eighteen', 'nitton nineteen', 'tjugo twenty']
+  .flatMap((ws, n) => ws.split(' ').map(w => [w, n])));
+// Talet som börjar på tk[i] och index efter det, eller null: "fem", "fyra och en halv", "four and a half", "en halv"
+function numAt(tk, i) {
+  const w = tk[i]; if (!(w in NUMW)) return null;
+  if (/^(en|ett)$/.test(w) && tk[i + 1] === 'halv') return [.5, i + 2];
+  if (/^(och|and)$/.test(tk[i + 1] || '') && /^(en|ett|a)$/.test(tk[i + 2] || '') && /^(halv|half)$/.test(tk[i + 3] || '')) return [NUMW[w] + .5, i + 4];
+  return [NUMW[w], i + 1];
+}
+function numWords(tk) {
+  for (let i = 0; i < tk.length; i++) {
+    const r = numAt(tk, i); if (!r) continue;
+    const [n, j] = r, after = /^(kl\.?|klockan|at)$/.test(tk[i - 1] || ''), nx = tk[j] || '';
+    if ((after && n >= 1 && n <= 23 && n % 1 === 0) || UNIT.test(nx) || MINW.test(nx) || HOURW.test(nx)) tk.splice(i, j - i, String(n));
+  }
+  return tk;
+}
 function interpretLocal(text, ref, names) {
   // Skiljetecken bort, men inte decimalpunkten i 7.5 ("ris." -> "ris")
-  const tk = text.toLowerCase().replace(/(\d),(\d)/g, '$1.$2').replace(/[,;!?]+|\.(?!\d)/g, ' ').split(/\s+/).filter(Boolean);
+  const tk = numWords(text.toLowerCase().replace(/(\d),(\d)/g, '$1.$2').replace(/[,;!?]+|\.(?!\d)/g, ' ').split(/\s+/).filter(Boolean));
   let ins = null, ago = null, clock = null, dur = null, day = 0, part = null; const words = [], agoAt = k => AGO.test(tk[k] || '');
   for (let i = 0; i < tk.length; i++) {
     const w = tk[i], nx = tk[i + 1] || ''; let m;
@@ -1158,7 +1179,9 @@ function askUnits(r) {
 // bara stå enhetsord och insulinnamn.
 const UNITS_TAIL = /^(u|e|ie|iu|units?|enh|enhet|enheter|insulin|fiasp|novorapid|humalog|lyumjev|apidra|actrapid|trurapi|admelog)$/;
 function unitsReply(text) {
-  const tk = String(text).toLowerCase().replace(/(\d),(\d)/g, '$1.$2').replace(/[.!]+$/, '').trim().split(/\s+/), m = (tk[0] || '').match(/^(\d+(?:\.\d+)?)([a-z]*)$/);
+  const tk = String(text).toLowerCase().replace(/(\d),(\d)/g, '$1.$2').replace(/[.!]+$/, '').trim().split(/\s+/);
+  const w = numAt(tk, 0); if (w) tk.splice(0, w[1], String(w[0])); // "fem", "fyra och en halv enheter" (diktering)
+  const m = (tk[0] || '').match(/^(\d+(?:\.\d+)?)([a-z]*)$/);
   if (!m || (m[2] && !UNITS_TAIL.test(m[2])) || !tk.slice(1).every(w => UNITS_TAIL.test(w))) return null;
   return +m[1];
 }
@@ -1168,8 +1191,14 @@ async function tgUnits(ins, id) {
   // Kontrollen görs alltid, också när man rättar en gissad dos: förut gick "75" efter "Did you take 70 units?" igenom
   // utan varning (granskningen 2026-12-01)
   const p = { ...tgPending, ins }, chk = doseCheck(p.name, ins, readDb(), p.t, p.also);
-  tgPending = null; return tgLogged(p, id, p.late, chk);
+  tgPending = null; if (p.nonce) answered(p.nonce); return tgLogged(p, id, p.late, chk);
 }
+// Frågor som redan besvarats (nonce), de 20 senaste. Ett andra tryck på samma knapp (dubbeltryck, eller knappen efter
+// ett skrivet svar) fick förut svaret "nothing was logged … send the meal again", fast måltiden redan var loggad, så
+// den kunde loggas två gånger. Nu säger chatten att frågan redan är besvarad, utan uppmaningen att skicka igen.
+const ANSWERED = 'That question was already answered, so nothing new was logged. The answer is above.';
+const tgDone = new Set();
+const answered = n => { tgDone.add(n); for (const k of [...tgDone].slice(0, Math.max(0, tgDone.size - 20))) tgDone.delete(k); };
 // Resten av vägen för en tolkad måltid eller anteckning: fråga efter dosen om den saknas, fråga om en gissad dos,
 // annars logga (med en varning för en ovanlig dos eller en möjlig dubblett).
 async function tgMeal(r, id, late) {
@@ -1357,7 +1386,7 @@ async function sameAnswer(p, pick, id) {
   const prev = tgPending && tgPending.nonce !== p.nonce && Date.now() - tgPending.at < ASK_MS ? tgPending : null;
   if (!prev) tgPending = null;
   await tgMeal(pickSame(p, pick), id, p.late);
-  dropSame([p.nonce]);
+  dropSame([p.nonce]); answered(p.nonce);
   if (!prev) return;
   if (tgPending === null || tgPending === prev) { tgPending = prev; return; }
   const what = askName(prev); if (what) await tgSay(`<i>${he(what)} was stopped by this question. Tap it again afterwards if you still need it.</i>`);
@@ -1572,6 +1601,7 @@ async function tgHandle(u) {
     if (act === 'a') { // "Same as …?": gäller i ett dygn (tg.sameQ), och knapparna tas bort när måltiden är loggad
       const [nonce, pick] = id.split(':'), p = tg.sameQ && tg.sameQ[nonce], ok = !!p && Date.now() - p.at < SAME_MS;
       if (ok && !(pick === 'n' || (/^\d$/.test(pick) && +pick < p.same.cands.length))) return answer('');
+      if (!ok && !p && tgDone.has(nonce)) { await answer(''); await tgSay(ANSWERED); return stripKb(q.message.message_id); }
       await answer('');
       if (ok) await sameAnswer({ ...p, nonce }, pick, 'tg' + u.update_id);
       else if (p) dropSame([nonce]);
@@ -1589,6 +1619,7 @@ async function tgHandle(u) {
     }
     if (act === 'd') { // en dosknapp under "How many units?": gäller bara den senaste frågan, och knapparna tas bort när man tryckt
       const [nonce, v] = id.split(':'), ok = tgPending && tgPending.nonce === nonce && !tgPending.confirm && Date.now() - tgPending.at < ASK_MS;
+      if (!ok && tgDone.has(nonce)) { await answer(''); await tgSay(ANSWERED); return stripKb(q.message.message_id); }
       await answer('');
       if (ok) await tgUnits(parseFloat(v), 'tg' + u.update_id);
       else await tgSay('That question is no longer open, so nothing was logged.' + RESEND); // i chatten, som "Same as …?"
@@ -1629,19 +1660,19 @@ async function tgHandle(u) {
   // Namnbyte och Change dose/time: nästa meddelande är svaret (i 30 min). Ett kommando avbryter det, /cancel säger det.
   if (tgPending && (tgPending.rename || tgPending.edit)) {
     const p = tgPending;
-    if (text.startsWith('/')) { tgPending = null; if (/^\/cancel\b/.test(text)) return tgSay(p.rename ? `OK, ${he(p.rename)} keeps its name.` : 'OK, nothing changed.'); }
+    if (text.startsWith('/')) { tgPending = null; if (/^\/cancel\b/i.test(text)) return tgSay(p.rename ? `OK, ${he(p.rename)} keeps its name.` : 'OK, nothing changed.'); }
     else if (Date.now() - p.at < ASK_MS) return p.rename ? tgRename(p.rename, text) : tgEditReply(p, text);
     else tgPending = null;
   }
   // /cancel stoppar också alla "Same as …?" som fortfarande har knappar, så att "Nothing was logged" stämmer
-  if (/^\/cancel\b/.test(text)) {
+  if (/^\/cancel\b/i.test(text)) {
     const had = tgPending && Date.now() - tgPending.at < ASK_MS, open = Object.keys(tg.sameQ || {});
     tgPending = null; dropSame(open);
     return tgSay(had || open.length ? 'OK, stopped. Nothing was logged.' : 'There is nothing to stop.');
   }
-  if (/^\/(start|help)\b/.test(text)) return tgSay(HELP);
-  if (/^\/fav\b/.test(text)) { tg.fav = true; saveTg(); const kb = favKeyboard(); return tgSay(kb ? 'Your most logged meals are buttons under the text field. Tap one to log it. /nofav hides them.' : 'Log a few meals first, then the buttons show up here.', kb || {}); }
-  if (/^\/nofav\b/.test(text)) { tg.fav = false; saveTg(); return tgSay('Hid the buttons. Send /fav to get them back.', { reply_markup: { remove_keyboard: true } }); }
+  if (/^\/(start|help)\b/i.test(text)) return tgSay(HELP);
+  if (/^\/fav\b/i.test(text)) { tg.fav = true; saveTg(); const kb = favKeyboard(); return tgSay(kb ? 'Your most logged meals are buttons under the text field. Tap one to log it. /nofav hides them.' : 'Log a few meals first, then the buttons show up here.', kb || {}); }
+  if (/^\/nofav\b/i.test(text)) { tg.fav = false; saveTg(); return tgSay('Hid the buttons. Send /fav to get them back.', { reply_markup: { remove_keyboard: true } }); }
   // En favoritknapp ("⭐ Havregrynsgröt"): rätten är känd, så bara dosen frågas efter. Ingen tolkning behövs.
   if (text.startsWith(FAV)) {
     const want = text.slice(FAV.length).trim().toLowerCase(), name = mealNames(readDb()).map(cleanName).find(n => n.toLowerCase().slice(0, 60) === want);
@@ -1649,9 +1680,9 @@ async function tgHandle(u) {
   }
   const ml = text.match(/^\/(all|allt|meals|list|search)(?:@\w+)?(?:\s+([\s\S]*))?$/i);
   if (ml) return tgMeals((ml[2] || '').trim().slice(0, 100));
-  if (/^\/week\b/.test(text)) return tgSay(weekText());
-  if (/^\/month\b/.test(text)) { const list = monthList(), k = mkey(Date.now()); return tgSay(monthText(list.includes(k) && monthCov(k) >= 20 ? k : defaultMonth(list) || k)); }
-  if (/^\/undo\b/.test(text)) {
+  if (/^\/week\b/i.test(text)) return tgSay(weekText());
+  if (/^\/month\b/i.test(text)) { const list = monthList(), k = mkey(Date.now()); return tgSay(monthText(list.includes(k) && monthCov(k) >= 20 ? k : defaultMonth(list) || k)); }
+  if (/^\/undo\b/i.test(text)) {
     // Det senaste som fortfarande finns (det kan redan ha tagits bort med Undo-knappen eller på dashboarden)
     const db = readDb(), find = id => db.log.find(x => x.id === id) || db.notes.find(x => x.id === id);
     let id, e = null; while (!e && tg.last.length) { id = tg.last.pop(); e = find(id); } saveTg();
