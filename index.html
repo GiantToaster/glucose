@@ -2384,7 +2384,10 @@ function renderYear() {
   ['Mon', '', 'Wed', '', 'Fri', '', 'Sun'].forEach((n, i) => { if (n) sv += `<text x="${l - 6 * z}" y="${(top + i * (c + g) + c * .78).toFixed(1)}" text-anchor="end">${n}</text>`; });
   D.forEach(([t, v, lows], i) => {
     const d = new Date(t), x = l + Math.floor(i / 7) * (c + g), y = top + (i % 7) * (c + g);
-    if (i % 7 === 0 && d.getMonth() !== lastM && (d.getDate() <= 7 || i === 0)) { lastM = d.getMonth(); sv += `<text x="${x.toFixed(1)}" y="${(top - 6 * z).toFixed(1)}">${d.toLocaleDateString('en-GB', { month: 'short' })}</text>`; }
+    // Månaden står över veckan med dess första måndag. Första kolumnen får månaden från veckans sista dag: förut stod
+    // t.ex. "Aug" över måndag 31 aug, där bara söndagen 6 sept har värden, tätt intill "Sept" i nästa kolumn.
+    const lm = i === 0 ? new Date(D[Math.min(6, D.length - 1)][0]) : d;
+    if (i % 7 === 0 && lm.getMonth() !== lastM && (d.getDate() <= 7 || i === 0)) { lastM = lm.getMonth(); sv += `<text x="${x.toFixed(1)}" y="${(top - 6 * z).toFixed(1)}">${lm.toLocaleDateString('en-GB', { month: 'short' })}</text>`; }
     const td = d.toDateString() === today;
     sv += `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${c}" height="${c}" rx="${Math.min(3, c / 4)}" style="fill:${yrFill(v)}"${td ? ' stroke="var(--fg)" stroke-width="1.5"' : ''} data-tip="${dDate(t)}: ${v == null ? (td ? 'today, not enough readings yet' : 'not enough readings') : `${v} % in range${lows ? ', ' + lowsN(lows) : ''}`}"/>`;
     if (lows) sv += `<circle cx="${(x + c * .78).toFixed(1)}" cy="${(y + c * .22).toFixed(1)}" r="${Math.max(2.2, c * .17).toFixed(1)}" style="fill:var(--low);stroke:var(--card)" stroke-width="1.2" pointer-events="none"/>`;

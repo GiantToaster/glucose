@@ -1267,7 +1267,9 @@ function dishes(db) {
 // ett hopskrivet ord). Kommatecken ger flera sökningar på en gång: "chopchop, wok".
 function findDishes(q, list) {
   const parts = String(q).split(/[,;/]+/).map(p => norm(p).split(' ').filter(w => w && !STOP.has(w)).map(tok)).filter(p => p.length);
-  if (!parts.length) return list;
+  // Bara småord ("jag åt", "och") eller tecken: inga träffar. Förut gav det alla rätter, så förslagen under textfältet visade
+  // sex rätter som inte hade med det man skrivit att göra. Hela listan är /all (tgMeals utan sökord).
+  if (!parts.length) return [];
   return list.filter(d => {
     const dt = dishToks(d.name), flat = norm(d.name).replace(/ /g, '');
     // Ordet självt och dess översättningar ("pork" hittar också "Fläskfärs", "kyckling" också "Chickenwings")
@@ -2185,6 +2187,9 @@ function route(req, res, u) {
       .then(() => res.end(), e => { console.error('export:', e.message); res.destroy(); });
   }
   if (u.pathname === '/api/stats') return send(res, stats());
+  // GET som gör något (kör pistatus, laddar AI-modellen): bara från sidan själv. Kontrollen stod förut efter /api/pi, så den
+  // nåddes aldrig för just den adressen.
+  if ((u.pathname === '/api/ai' || u.pathname === '/api/pi') && !fromPage(req)) return send(res, { error: 'Open this from the dashboard.' }, 403);
   if (u.pathname === '/api/pi') { piStatus(false).then(p => send(res, { ...p, app: appHealth() })); return; }
   if (u.pathname === '/api/pi/refresh') return body(req, res, () => piStatus(true).then(p => send(res, { ...p, app: appHealth() })));
   // Högst 400 dygn per anrop (sidan ber om ett dygn i taget); förut gav from=0 hela historiken i ett svar
@@ -2335,7 +2340,6 @@ function route(req, res, u) {
   // Exakt det som skickas till AI:n, så att man kan se vad den svarar utifrån
   if (u.pathname === '/api/ai/context') { res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', ...SEC }); return res.end(ASK + aiContext()); }
   // Är den lokala AI:n igång?
-  if ((u.pathname === '/api/ai' || u.pathname === '/api/pi') && !fromPage(req)) return send(res, { error: 'Open this from the dashboard.' }, 403);
   if (u.pathname === '/api/ai') return aiModel().then(model => send(res, { ok: true, model }), e => send(res, { ok: false, error: aiErr(e) }));
   // Ladda modellen i förväg medan frågan skrivs, så att första svaret inte tar 20 s (POST: det gör något, se ROUTES)
   if (u.pathname === '/api/ai/warm') return body(req, res, () => aiModel().then(model => {
