@@ -1383,13 +1383,13 @@ function avgTile(m, tile) {
   const k = nkey(m.name), end = Date.now() - CORR_MS, hs = db.log.filter(x => nkey(x.name) === k && Number.isFinite(x.ins) && x.t <= end);
   if (hs.length < 2) return '';
   const meal = hs.reduce((a, x) => a + x.ins, 0) / hs.length, corr = hs.reduce((a, x) => a + corrSum(corrAfter(x)), 0) / hs.length;
-  return tile('Average total dose', r1(meal + corr), `units: ${r1(meal)} meal dose${r1(corr) ? ` + ${r1(corr)} correction` : ', no correction'} · average of ${hs.length} times`);
+  return tile('Average total dose', r1(meal + corr), `units: ${r1(meal)} meal dose${r1(corr) ? ` + ${r1(corr)} correction` : ', no correction'}`);
 }
 // Rutan i detaljvyn: "2 units at 22:57, 2 h 25 min after", eller flera: "units in 2 doses: 21:10, 22:57"
 function corrTile(m, tile) {
   const cs = corrAfter(m); if (!cs.length) return '';
   const n = corrSum(cs), w = n === 1 ? 'unit' : 'units';
-  return tile('Correction after', n, cs.length === 1 ? `${w} at ${hhmm(cs[0].t)}, ${dur(cs[0].t - m.t)} after` : `${w} in ${cs.length} doses: ${cs.map(c => hhmm(c.t)).join(', ')}`);
+  return tile('Correction after', n, `${w} at ${cs.map(c => hhmm(c.t)).join(', ')}`);
 }
 function pastTimes(m) {
   const k = nkey(m.name), hs = db.log.filter(x => nkey(x.name) === k && out[x.id] && (out[x.id].done || x.id === m.id)).slice(0, 9);
@@ -1732,7 +1732,7 @@ function showDet() {
   const showLo = !!(m && lo && (lo[1] < 70 || ((!b || lo[1] <= b[1] - 5) && lo[0] - m.t >= 10 * 6e4)));
   const tile = (lab, val, sub, c) => `<div class="tile"><span class="mut">${lab}</span><b${c ? ` style="color:${c}"` : ''}>${val}</b><span class="mut">${sub}</span></div>`;
   const tiles = !m ? [] : [
-    tile('Insulin taken', esc(m.ins), (m.ins === 1 ? 'unit' : 'units') + (m.type ? ' ' + esc(m.type) : '') + (corrAfter(m).length ? ` · <strong class="nw" style="color:var(--fg)">${insTotal(m)} in total</strong> with correction` : '')),
+    tile('Insulin taken', esc(m.ins), m.ins === 1 ? 'unit' : 'units'),
     corrTile(m, tile), avgTile(m, tile),
     tile(isCorr(m.name) ? 'Glucose when taken' : 'Glucose at meal', b ? f1(mm(b[1])) : '–', b ? 'mmol/L' : 'no reading', b && col(mm(b[1]))),
     pk ? tile(live ? 'Peak so far' : 'Peak within 3 h', f1(mm(pk[1])), 'after ' + dur(pk[0] - m.t) + (b ? ` · ${sg(mm(pk[1] - b[1]))}` : ''), col(mm(pk[1]))) : tile('Peak', '–', 'not enough data yet'),
