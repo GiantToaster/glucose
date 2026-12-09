@@ -1359,12 +1359,19 @@ function ghostHTML(m) {
 // Den måltid som visas står med i tabellen, markerad, så att man ser den bredvid de andra gångerna (pågår den fortfarande:
 // "so far"). Tabellen visas bara när det finns andra gånger att jämföra med. Kolumnen "Units" (det man själv tog) lades till
 // på användarens begäran 2026-12-02, som "Avg units" under Compared: bara fakta, inget råd.
-// Korrektioner (insulin utan mat) inom 3 h efter en måltid, äldst först: samma fönster som toppen och det lägsta.
+// Korrektioner (insulin utan mat) inom 5 h efter en måltid och före nästa måltid, äldst först. Förut 3 h (samma som
+// toppen och det lägsta), men en korrektion tas ofta senare; 5 h på användarens begäran 2026-12-09. Före nästa måltid:
+// annars kunde samma korrektion räknas till både lunchen och ett mellanmål efter den. En korrektion samtidigt som nästa
+// måltid hör till den.
 // Användarens önskemål 2026-12-09: se om och hur mycket man tog i korrektion efter en måltid. Bara fakta, inget råd.
-const CORR_MS = 3 * 36e5;
-const corrAfter = m => isCorr(m.name) ? [] : db.log.filter(x => isCorr(x.name) && x.t >= m.t && x.t <= m.t + CORR_MS).sort((a, b) => a.t - b.t);
+const CORR_MS = 5 * 36e5;
+function corrAfter(m) {
+  if (isCorr(m.name)) return [];
+  const next = db.log.reduce((a, x) => !isCorr(x.name) && x.id !== m.id && x.t > m.t && x.t < a ? x.t : a, m.t + CORR_MS + 1);
+  return db.log.filter(x => isCorr(x.name) && x.t >= m.t && x.t <= m.t + CORR_MS && x.t < next).sort((a, b) => a.t - b.t);
+}
 const corrSum = cs => Math.round(cs.reduce((a, x) => a + (Number.isFinite(x.ins) ? x.ins : 0), 0) * 10) / 10;
-// Allt insulin för måltiden: dosen till maten och korrektionerna inom 3 h efter (användarens önskemål 2026-12-09)
+// Allt insulin för måltiden: dosen till maten och korrektionerna efter (corrAfter; användarens önskemål 2026-12-09)
 const insTotal = m => Math.round(((Number.isFinite(m.ins) ? m.ins : 0) + corrSum(corrAfter(m))) * 10) / 10;
 // Cellen i "Times with …": summan, och varje dos med klockslag som verktygstips ("2 units at 22:57")
 const corrTd = x => { const cs = corrAfter(x); return cs.length ? `<td title="${esc(cs.map(c => `${units(c.ins)} at ${hhmm(c.t)}`).join(', '))}">${corrSum(cs)}</td>` : '<td>–</td>'; };
@@ -1381,8 +1388,8 @@ function pastTimes(m) {
   const rows = hs.map(x => { const o = out[x.id], me = x.id === m.id;
     // Tiden är en knapp (tangentbord, skärmläsare); med musen räcker ett klick var som helst på raden (showTime)
     return `<tr data-gr="${esc(x.id)}"${me ? ' class="cur"' : ''}><td><button type="button" class="lk">${dshort(x.t)} ${hhmm(x.t)}<span class="sr">, show that day in the chart</span></button>${me ? ` <span class="mut">${o.done ? 'this one' : 'so far'}</span>` : ''}</td><td>${Number.isFinite(x.ins) ? Math.round(x.ins * 10) / 10 : '–'}</td>${corrTd(x)}<td>${Number.isFinite(x.ins) ? insTotal(x) : '–'}</td>${v(o.b)}${v(o.pk)}${v(o.lo)}</tr>`; }).join('');
-  return `<div class="dhist"><h4>Times with ${esc(m.name)}</h4><div class="dhw"><table><caption class="sr">Times with ${esc(m.name)}, this one marked: units taken, correction units within 3 hours after, the total of both, glucose at the start, the peak and the lowest within 3 hours</caption><thead><tr><th>When</th><th>Units</th><th><abbr title="Correction doses within 3 hours after">Corr.</abbr></th><th>Total</th><th>Start</th><th>Peak</th><th>Lowest</th></tr></thead><tbody>${rows}</tbody></table></div>`
-    + `<p class="mut">Most recent first. Corr. is insulin without food within 3 hours after eating, and Total is both together. Peak and lowest are within 3 hours too. ${coarse() ? 'Tap' : 'Click'} a time to see that whole day in the chart.</p></div>`;
+  return `<div class="dhist"><h4>Times with ${esc(m.name)}</h4><div class="dhw"><table><caption class="sr">Times with ${esc(m.name)}, this one marked: units taken, correction units within 5 hours after and before the next meal, the total of both, glucose at the start, the peak and the lowest within 3 hours</caption><thead><tr><th>When</th><th>Units</th><th><abbr title="Correction doses within 5 hours after, before the next meal">Corr.</abbr></th><th>Total</th><th>Start</th><th>Peak</th><th>Lowest</th></tr></thead><tbody>${rows}</tbody></table></div>`
+    + `<p class="mut">Most recent first. Corr. is insulin without food within 5 hours after eating and before the next meal, and Total is both together. Peak and lowest are within 3 hours. ${coarse() ? 'Tap' : 'Click'} a time to see that whole day in the chart.</p></div>`;
 }
 // Raden under en måltid i Compared: en cell över hela bredden med listan i en .fold (on = redan utfälld)
 const cmpRow = (n, on) => `<tr role="row" class="cmpd"><td role="cell" colspan="6">${foldHtml(occList(n), on)}</td></tr>`;
