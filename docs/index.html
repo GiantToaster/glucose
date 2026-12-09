@@ -1480,7 +1480,7 @@ const corrSum = cs => Math.round(cs.reduce((a, x) => a + (Number.isFinite(x.ins)
 const insTotal = m => Math.round(((Number.isFinite(m.ins) ? m.ins : 0) + corrSum(corrAfter(m))) * 10) / 10;
 // Cellen i "Times with …": summan, och varje dos med klockslag som verktygstips ("2 units at 22:57")
 const corrTd = x => { const cs = corrAfter(x); return cs.length ? `<td title="${esc(cs.map(c => `${units(c.ins)} at ${hhmm(c.t)}`).join(', '))}">${corrSum(cs)}</td>` : '<td>–</td>'; };
-// Rutan "Average total": snittet av allt insulin vid måltiden (dosen + korrektionerna, corrAfter) över alla gånger med
+// Rutan "Average total dose": snittet av allt insulin vid måltiden (dosen + korrektionerna, corrAfter) över alla gånger med
 // samma namn. Bara gånger vars 5 timmar har gått, så att en pågående inte drar ner snittet innan korrektionen hunnit
 // loggas, och minst två. Användarens önskemål 2026-12-09. Bara det man själv tagit, inget förslag.
 function avgTile(m, tile) {
@@ -1488,7 +1488,7 @@ function avgTile(m, tile) {
   const k = nkey(m.name), end = Date.now() - CORR_MS, hs = db.log.filter(x => nkey(x.name) === k && Number.isFinite(x.ins) && x.t <= end);
   if (hs.length < 2) return '';
   const meal = hs.reduce((a, x) => a + x.ins, 0) / hs.length, corr = hs.reduce((a, x) => a + corrSum(corrAfter(x)), 0) / hs.length;
-  return tile('Average total', r1(meal + corr), `units per time: ${r1(meal)} meal${r1(corr) ? ` + ${r1(corr)} correction` : ', no correction'} · ${hs.length} times`);
+  return tile('Average total dose', r1(meal + corr), `units: ${r1(meal)} meal dose${r1(corr) ? ` + ${r1(corr)} correction` : ', no correction'} · average of ${hs.length} times`);
 }
 // Rutan i detaljvyn: "2 units at 22:57, 2 h 25 min after", eller flera: "units in 2 doses: 21:10, 22:57"
 function corrTile(m, tile) {
@@ -1503,8 +1503,7 @@ function pastTimes(m) {
   const rows = hs.map(x => { const o = out[x.id], me = x.id === m.id;
     // Tiden är en knapp (tangentbord, skärmläsare); med musen räcker ett klick var som helst på raden (showTime)
     return `<tr data-gr="${esc(x.id)}"${me ? ' class="cur"' : ''}><td><button type="button" class="lk">${dshort(x.t)} ${hhmm(x.t)}<span class="sr">, show that day in the chart</span></button>${me ? ` <span class="mut">${o.done ? 'this one' : 'so far'}</span>` : ''}</td><td>${Number.isFinite(x.ins) ? Math.round(x.ins * 10) / 10 : '–'}</td>${corrTd(x)}<td>${Number.isFinite(x.ins) ? insTotal(x) : '–'}</td>${v(o.b)}${v(o.pk)}${v(o.lo)}</tr>`; }).join('');
-  return `<div class="dhist"><h4>Times with ${esc(m.name)}</h4><div class="dhw"><table><caption class="sr">Times with ${esc(m.name)}, this one marked: units taken, correction units within 5 hours after and before the next meal, the total of both, glucose at the start, the peak and the lowest within 3 hours</caption><thead><tr><th>When</th><th>Units</th><th><abbr title="Correction doses within 5 hours after, before the next meal">Corr.</abbr></th><th>Total</th><th>Start</th><th>Peak</th><th>Lowest</th></tr></thead><tbody>${rows}</tbody></table></div>`
-    + `<p class="mut">Most recent first. Corr. is insulin without food within 5 hours after eating and before the next meal, and Total is both together. Peak and lowest are within 3 hours. ${coarse() ? 'Tap' : 'Click'} a time to see that whole day in the chart.</p></div>`;
+  return `<div class="dhist"><h4>Times with ${esc(m.name)}</h4><div class="dhw"><table><caption class="sr">Times with ${esc(m.name)}, this one marked: units taken, correction units within 5 hours after and before the next meal, the total of both, glucose at the start, the peak and the lowest within 3 hours</caption><thead><tr><th>When</th><th>Units</th><th><abbr title="Correction doses within 5 hours after, before the next meal">Corr.</abbr></th><th>Total</th><th>Start</th><th>Peak</th><th>Lowest</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
 }
 // Raden under en måltid i Compared: en cell över hela bredden med listan i en .fold (on = redan utfälld)
 const cmpRow = (n, on) => `<tr role="row" class="cmpd"><td role="cell" colspan="6">${foldHtml(occList(n), on)}</td></tr>`;
