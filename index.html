@@ -122,7 +122,7 @@ svg{display:block}svg:not([width]){width:100%;height:auto}
 .det .dh h3::before{content:'';display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--dc);margin-right:8px;vertical-align:1px}.dh{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}.dh h3{margin:0;font-size:var(--fs-xl);color:var(--fg)}
 .tiles{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;margin:12px 0}.tile{display:flex;flex-direction:column;gap:2px;padding:10px 12px;border-radius:10px;background:var(--sub)}.tile b{font-size:var(--fs-4xl);line-height:1.15}.da{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px}.da #dback{margin-right:auto}.da #ddel{color:var(--low)}
 @media(max-width:600px){.tiles{grid-template-columns:repeat(2,minmax(0,1fr))}}
-.tiles.t3{grid-template-columns:repeat(3,minmax(0,1fr))}@media(min-width:601px){.tiles.t5{grid-template-columns:repeat(5,minmax(0,1fr))}}@media(max-width:600px){.tiles.t3 b{font-size:var(--fs-xl)}}
+.tiles.t3{grid-template-columns:repeat(3,minmax(0,1fr))}@media(min-width:601px){.tiles.t5{grid-template-columns:repeat(5,minmax(0,1fr))}.tiles.t6{grid-template-columns:repeat(3,minmax(0,1fr))}}@media(max-width:600px){.tiles.t3 b{font-size:var(--fs-xl)}}
 
 /* Flikar */
 .tabbar{position:sticky;top:0;z-index:20;display:flex;align-items:center;justify-content:space-between;gap:8px 16px;margin:0 -16px 14px;padding:0 16px;background:var(--bg);border-bottom:1px solid var(--bd)}
@@ -1375,6 +1375,16 @@ const corrSum = cs => Math.round(cs.reduce((a, x) => a + (Number.isFinite(x.ins)
 const insTotal = m => Math.round(((Number.isFinite(m.ins) ? m.ins : 0) + corrSum(corrAfter(m))) * 10) / 10;
 // Cellen i "Times with …": summan, och varje dos med klockslag som verktygstips ("2 units at 22:57")
 const corrTd = x => { const cs = corrAfter(x); return cs.length ? `<td title="${esc(cs.map(c => `${units(c.ins)} at ${hhmm(c.t)}`).join(', '))}">${corrSum(cs)}</td>` : '<td>–</td>'; };
+// Rutan "Average total": snittet av allt insulin vid måltiden (dosen + korrektionerna, corrAfter) över alla gånger med
+// samma namn. Bara gånger vars 5 timmar har gått, så att en pågående inte drar ner snittet innan korrektionen hunnit
+// loggas, och minst två. Användarens önskemål 2026-12-09. Bara det man själv tagit, inget förslag.
+function avgTile(m, tile) {
+  if (isCorr(m.name)) return '';
+  const k = nkey(m.name), end = Date.now() - CORR_MS, hs = db.log.filter(x => nkey(x.name) === k && Number.isFinite(x.ins) && x.t <= end);
+  if (hs.length < 2) return '';
+  const meal = hs.reduce((a, x) => a + x.ins, 0) / hs.length, corr = hs.reduce((a, x) => a + corrSum(corrAfter(x)), 0) / hs.length;
+  return tile('Average total', r1(meal + corr), `units per time: ${r1(meal)} meal${r1(corr) ? ` + ${r1(corr)} correction` : ', no correction'} · ${hs.length} times`);
+}
 // Rutan i detaljvyn: "2 units at 22:57, 2 h 25 min after", eller flera: "units in 2 doses: 21:10, 22:57"
 function corrTile(m, tile) {
   const cs = corrAfter(m); if (!cs.length) return '';
@@ -1722,6 +1732,12 @@ function showDet() {
   // Rutan "Lowest" bara när det lägsta säger något (en känning, eller klart under starten en stund efter)
   const showLo = !!(m && lo && (lo[1] < 70 || ((!b || lo[1] <= b[1] - 5) && lo[0] - m.t >= 10 * 6e4)));
   const tile = (lab, val, sub, c) => `<div class="tile"><span class="mut">${lab}</span><b${c ? ` style="color:${c}"` : ''}>${val}</b><span class="mut">${sub}</span></div>`;
+  const tiles = !m ? [] : [
+    tile('Insulin taken', esc(m.ins), (m.ins === 1 ? 'unit' : 'units') + (m.type ? ' ' + esc(m.type) : '') + (corrAfter(m).length ? ` · <strong class="nw" style="color:var(--fg)">${insTotal(m)} in total</strong> with correction` : '')),
+    corrTile(m, tile), avgTile(m, tile),
+    tile(isCorr(m.name) ? 'Glucose when taken' : 'Glucose at meal', b ? f1(mm(b[1])) : '–', b ? 'mmol/L' : 'no reading', b && col(mm(b[1]))),
+    pk ? tile(live ? 'Peak so far' : 'Peak within 3 h', f1(mm(pk[1])), 'after ' + dur(pk[0] - m.t) + (b ? ` · ${sg(mm(pk[1] - b[1]))}` : ''), col(mm(pk[1]))) : tile('Peak', '–', 'not enough data yet'),
+    showLo ? tile(live ? 'Lowest so far' : 'Lowest within 3 h', f1(mm(lo[1])), (lo[1] < 70 ? lowWord(lo[1]) + ', ' : '') + 'after ' + dur(lo[0] - m.t), col(mm(lo[1]))) : ''].filter(Boolean);
   // Behandlad känning: hur det gick efteråt (värdet då, lägsta, när det var tillbaka över 3.9). Historik, inga råd.
   const lt = nt && nt.kind === LOWT ? out[nt.id] || {} : null;
   const ltTiles = lt ? `<div class="tiles t3">${lt.b ? tile('When treated', f1(mm(lt.b[1])), 'mmol/L', col(mm(lt.b[1]))) : tile('When treated', '–', 'no reading')}`
@@ -1730,12 +1746,7 @@ function showDet() {
   setHTML(el, nt ? `<div class="det note${nt.kind === LOWT ? ' lt' : ''}">${head(kindLabel(nt.kind), nt)}${nt.text ? `<p>${esc(nt.text)}</p>` : ''}${ltTiles}<div class="da"><button id="dedit">Edit</button><button id="ddel">${nt.kind === LOWT ? 'Remove treatment' : 'Remove note'}</button></div></div>`
     : `<div class="det">
     ${head(m.name, m)}
-    <div class="tiles${corrAfter(m).length && showLo ? ' t5' : ''}">
-      ${tile('Insulin taken', esc(m.ins), (m.ins === 1 ? 'unit' : 'units') + (m.type ? ' ' + esc(m.type) : '') + (corrAfter(m).length ? ` · <strong class="nw" style="color:var(--fg)">${insTotal(m)} in total</strong> with correction` : ''))}
-      ${corrTile(m, tile)}
-      ${tile(isCorr(m.name) ? 'Glucose when taken' : 'Glucose at meal', b ? f1(mm(b[1])) : '–', b ? 'mmol/L' : 'no reading', b && col(mm(b[1])))}
-      ${pk ? tile(live ? 'Peak so far' : 'Peak within 3 h', f1(mm(pk[1])), 'after ' + dur(pk[0] - m.t) + (b ? ` · ${sg(mm(pk[1] - b[1]))}` : ''), col(mm(pk[1]))) : tile('Peak', '–', 'not enough data yet')}
-      ${showLo ? tile(live ? 'Lowest so far' : 'Lowest within 3 h', f1(mm(lo[1])), (lo[1] < 70 ? lowWord(lo[1]) + ', ' : '') + 'after ' + dur(lo[0] - m.t), col(mm(lo[1]))) : ''}
+    <div class="tiles${tiles.length === 5 ? ' t5' : tiles.length === 6 ? ' t6' : ''}">${tiles.join('')}
     </div>
     ${isCorr(m.name) ? '' : ghostHTML(m)}
     ${pastTimes(m)}
