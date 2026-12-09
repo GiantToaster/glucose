@@ -400,7 +400,7 @@ dialog::backdrop{background:rgba(5,8,10,.55);backdrop-filter:blur(3px)}
 .yrst{display:flex;flex-wrap:wrap;gap:6px 24px;font-size:var(--fs-sm);color:var(--mut);margin-top:12px}.yrst b{color:var(--fg);font-variant-numeric:tabular-nums}
 .dhist{margin:4px 0 12px}.dhist h4{margin:0 0 6px;font-size:var(--fs-lg);font-weight:600;color:var(--fg)}
 .dhist table{width:100%;max-width:560px;border-collapse:collapse;font-size:var(--fs-sm)}.dhist th,.dhist td{text-align:right;padding:5px 6px;border-bottom:1px solid var(--bd)}.dhist th{font-weight:500;color:var(--mut)}
-.dhist th:first-child,.dhist td:first-child{text-align:left}.dhist tr.cur td{background:var(--sub);font-weight:600}.dhist tr.cur .mut{font-weight:400}.dhist tr.ghon td{background:color-mix(in srgb,var(--meal) 18%,var(--card))}.dhist tbody tr{cursor:pointer}.dhist .lk{display:inline}.dhist p{margin:6px 0 0;font-size:var(--fs-sm)}
+.dhist th:first-child,.dhist td:first-child{text-align:left}.dhist tr.cur td{background:var(--sub);font-weight:600}.dhist tr.cur .mut{font-weight:400}.dhist tr.ghon td{background:color-mix(in srgb,var(--meal) 18%,var(--card))}.dhist tbody tr{cursor:pointer}.dhist .lk{display:inline;overflow-wrap:normal}.dhw{overflow-x:auto}@media(max-width:420px){.dhist th,.dhist td{padding:5px 3px}}.dhist p{margin:6px 0 0;font-size:var(--fs-sm)}
 .lowv{color:var(--low)}#mwarn:empty,#mhint:empty{display:none}#mhint{margin:0;font-size:var(--fs-sm)}#mwarn{font-size:var(--fs-sm)}#mwarn>div+div{margin-top:4px}
 .warn{padding:10px 14px;border-radius:10px;border:1px solid var(--high);background:color-mix(in srgb,var(--high) 12%,transparent)}.warn.low{border-color:var(--low);background:color-mix(in srgb,var(--low) 12%,transparent)}
 .login{max-width:440px;margin:12px auto}.login .dl{padding:4px}.chk{display:inline-flex;align-items:center;gap:8px;cursor:pointer;min-height:24px}.chk input{width:16px;height:16px;margin:0}
@@ -1469,6 +1469,8 @@ function ghostHTML(m) {
 const CORR_MS = 3 * 36e5;
 const corrAfter = m => isCorr(m.name) ? [] : db.log.filter(x => isCorr(x.name) && x.t >= m.t && x.t <= m.t + CORR_MS).sort((a, b) => a.t - b.t);
 const corrSum = cs => Math.round(cs.reduce((a, x) => a + (Number.isFinite(x.ins) ? x.ins : 0), 0) * 10) / 10;
+// Allt insulin för måltiden: dosen till maten och korrektionerna inom 3 h efter (användarens önskemål 2026-12-09)
+const insTotal = m => Math.round(((Number.isFinite(m.ins) ? m.ins : 0) + corrSum(corrAfter(m))) * 10) / 10;
 // Cellen i "Times with …": summan, och varje dos med klockslag som verktygstips ("2 units at 22:57")
 const corrTd = x => { const cs = corrAfter(x); return cs.length ? `<td title="${esc(cs.map(c => `${units(c.ins)} at ${hhmm(c.t)}`).join(', '))}">${corrSum(cs)}</td>` : '<td>–</td>'; };
 // Rutan i detaljvyn: "2 units at 22:57, 2 h 25 min after", eller flera: "units in 2 doses: 21:10, 22:57"
@@ -1483,9 +1485,9 @@ function pastTimes(m) {
   const v = p => p ? `<td style="color:${col(mm(p[1]))}">${f1(mm(p[1]))}</td>` : '<td>–</td>';
   const rows = hs.map(x => { const o = out[x.id], me = x.id === m.id;
     // Tiden är en knapp (tangentbord, skärmläsare); med musen räcker ett klick var som helst på raden (showTime)
-    return `<tr data-gr="${esc(x.id)}"${me ? ' class="cur"' : ''}><td><button type="button" class="lk">${dshort(x.t)} ${hhmm(x.t)}<span class="sr">, show that day in the chart</span></button>${me ? ` <span class="mut">${o.done ? 'this one' : 'so far'}</span>` : ''}</td><td>${Number.isFinite(x.ins) ? Math.round(x.ins * 10) / 10 : '–'}</td>${corrTd(x)}${v(o.b)}${v(o.pk)}${v(o.lo)}</tr>`; }).join('');
-  return `<div class="dhist"><h4>Times with ${esc(m.name)}</h4><table><caption class="sr">Times with ${esc(m.name)}, this one marked: units taken, correction units within 3 hours after, glucose at the start, the peak and the lowest within 3 hours</caption><thead><tr><th>When</th><th>Units</th><th><abbr title="Correction doses within 3 hours after">Corr.</abbr></th><th>Start</th><th>Peak</th><th>Lowest</th></tr></thead><tbody>${rows}</tbody></table>`
-    + `<p class="mut">Most recent first. Corr. is insulin without food within 3 hours after eating, peak and lowest are within 3 hours too. ${coarse() ? 'Tap' : 'Click'} a time to see that whole day in the chart.</p></div>`;
+    return `<tr data-gr="${esc(x.id)}"${me ? ' class="cur"' : ''}><td><button type="button" class="lk">${dshort(x.t)} ${hhmm(x.t)}<span class="sr">, show that day in the chart</span></button>${me ? ` <span class="mut">${o.done ? 'this one' : 'so far'}</span>` : ''}</td><td>${Number.isFinite(x.ins) ? Math.round(x.ins * 10) / 10 : '–'}</td>${corrTd(x)}<td>${Number.isFinite(x.ins) ? insTotal(x) : '–'}</td>${v(o.b)}${v(o.pk)}${v(o.lo)}</tr>`; }).join('');
+  return `<div class="dhist"><h4>Times with ${esc(m.name)}</h4><div class="dhw"><table><caption class="sr">Times with ${esc(m.name)}, this one marked: units taken, correction units within 3 hours after, the total of both, glucose at the start, the peak and the lowest within 3 hours</caption><thead><tr><th>When</th><th>Units</th><th><abbr title="Correction doses within 3 hours after">Corr.</abbr></th><th>Total</th><th>Start</th><th>Peak</th><th>Lowest</th></tr></thead><tbody>${rows}</tbody></table></div>`
+    + `<p class="mut">Most recent first. Corr. is insulin without food within 3 hours after eating, and Total is both together. Peak and lowest are within 3 hours too. ${coarse() ? 'Tap' : 'Click'} a time to see that whole day in the chart.</p></div>`;
 }
 // Raden under en måltid i Compared: en cell över hela bredden med listan i en .fold (on = redan utfälld)
 const cmpRow = (n, on) => `<tr role="row" class="cmpd"><td role="cell" colspan="6">${foldHtml(occList(n), on)}</td></tr>`;
@@ -1827,7 +1829,7 @@ function showDet() {
     : `<div class="det">
     ${head(m.name, m)}
     <div class="tiles${corrAfter(m).length && showLo ? ' t5' : ''}">
-      ${tile('Insulin taken', esc(m.ins), (m.ins === 1 ? 'unit' : 'units') + (m.type ? ' ' + esc(m.type) : ''))}
+      ${tile('Insulin taken', esc(m.ins), (m.ins === 1 ? 'unit' : 'units') + (m.type ? ' ' + esc(m.type) : '') + (corrAfter(m).length ? ` · <strong class="nw" style="color:var(--fg)">${insTotal(m)} in total</strong> with correction` : ''))}
       ${corrTile(m, tile)}
       ${tile(isCorr(m.name) ? 'Glucose when taken' : 'Glucose at meal', b ? f1(mm(b[1])) : '–', b ? 'mmol/L' : 'no reading', b && col(mm(b[1])))}
       ${pk ? tile(live ? 'Peak so far' : 'Peak within 3 h', f1(mm(pk[1])), 'after ' + dur(pk[0] - m.t) + (b ? ` · ${sg(mm(pk[1] - b[1]))}` : ''), col(mm(pk[1]))) : tile('Peak', '–', 'not enough data yet')}
