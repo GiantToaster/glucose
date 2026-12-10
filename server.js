@@ -568,15 +568,23 @@ const logTokens = (kind, j) => { if (!j || !Number.isFinite(j.eval_count)) retur
 const pages = new Map(); let aiWarm = 0;
 const aiKeep = keep_alive => aiModel().then(model => fetch(OLLAMA_URL + '/api/generate', { method: 'POST', headers: { 'content-type': 'application/json' }, signal: AbortSignal.timeout(6e4),
   body: JSON.stringify({ model, keep_alive, options: { num_ctx: NUM_CTX } }) }));
+// Den sista sidan stängd (/api/bye): modellen släpps först efter BYE_MS. En mobil stänger sidan vid varje appbyte och öppnar
+// den igen strax efter; förut släpptes modellen varje gång (16 gånger en kväll i Pi:ns logg) och nästa AI-fråga fick vänta
+// medan den laddades igen (granskningen 2026-12-10).
+const BYE_MS = 3 * 6e4; let byeTimer = null;
 function pageSeen(c) {
   if (!c || process.env.OLLAMA_PRELOAD === '0') return;
+  clearTimeout(byeTimer); byeTimer = null;
   pages.set(String(c).slice(0, 40), Date.now());
   if (Date.now() - aiWarm < 5 * 6e4) return; // laddad: förläng var 5:e minut (keep_alive 10 min)
   aiWarm = Date.now(); aiKeep('10m').catch(() => { aiWarm = Date.now() - 3 * 6e4; }); // datorn av: försök igen om 2 min
 }
-function pageGone(c) { pages.delete(String(c)); if (!pages.size) aiRelease(); }
+function pageGone(c) {
+  pages.delete(String(c));
+  if (!pages.size && !byeTimer) byeTimer = setTimeout(() => { byeTimer = null; if (!pages.size) aiRelease(); }, BYE_MS).unref();
+}
 function aiRelease() { if (!aiWarm) return; aiWarm = 0; aiKeep(0).then(() => console.log('Released the AI model (no dashboard open).'), () => {}); }
-setInterval(() => { for (const [k, t] of pages) if (Date.now() - t > 3 * 6e4) pages.delete(k); if (!pages.size) aiRelease(); }, 6e4).unref();
+setInterval(() => { for (const [k, t] of pages) if (Date.now() - t > 3 * 6e4) pages.delete(k); if (!pages.size && !byeTimer) aiRelease(); }, 6e4).unref();
 function aiContext() {
   const now = Date.now(), db = readDb(), mm = v => (v / 18.016).toFixed(1), L = [], T = target(), std = T.lo === 3.9 && T.hi === 10;
   const sum = p => `average ${mm(p.avg)}, in range ${p.tir.toFixed(0)} %, below ${T.lo} ${p.low.toFixed(1)} %, above ${T.hi} ${p.high.toFixed(0)} %, lows ${p.lows.length}, data ${p.cov.toFixed(0)} %`;
@@ -842,11 +850,60 @@ function numWords(tk) {
 // utan att det syntes. Nu loggas inget, och svaret säger varför. Ett tal efter "kl" följt av en enhet är en dos ("at 7.5 units").
 const okClock = w => { const m = String(w).replace(/^kl\.?/, '').match(/^(\d{1,2})(?:[:.](\d{2}))?$/); return !!m && +m[1] < 24 && (m[2] === undefined || +m[2] < 60); };
 const badClock = tk => tk.find((w, i) => !UNIT.test(tk[i + 1] || '') && ((/^(kl\.?|klockan|at)$/.test(tk[i - 1] || '') && /^\d{1,2}(?:[:.]\d{1,2})?$/.test(w)) || /^(?:kl\.?)?\d{1,2}:\d{1,2}$/.test(w)) && !okClock(w));
+// En dos som inte går att läsa: "-3 enheter", "7.5.5 enheter", "1e2 enheter". Förut tappades minustecknet (3 enheter) och
+// "1e2" blev 102 i frågan "Same as …?". Nu loggas inget, och svaret säger varför (granskningen 2026-12-10).
+const BADDOSE = /(?:^|\s)([-−–]\d+(?:[.,]\d+)?|\d+(?:[.,]\d+){2,}|\d+e\d+)\s*(?:u|units?|e|enh|enhet|enheter|ie|iu)(?![\p{L}\d])/u;
+// Dagen i texten: ett datum, en veckodag eller ett talat klockslag (granskningen 2026-12-10). Förut förstod den enkla
+// tolkaren bara "igår" och "i förrgår": "2026-12-01", "1/12" och "1 dec" blev en del av namnet ("Lasagne 2026-12-01") och
+// måltiden loggades i dag, "kl 6 pm" blev 06:00 och "halv sju" blev en rätt. AI:n kunde bara räkna dagar bakåt och tog ibland
+// fel vecka. Nu räknar servern själv. Ett datum som inte går att läsa, som ligger i framtiden eller mer än MAXBACK dagar
+// bakåt loggar inget (som "kl 25"), och svaret säger varför.
+const MAXBACK = 31;
+const MONTHS = { jan: 1, januari: 1, january: 1, feb: 2, februari: 2, february: 2, mars: 3, march: 3, apr: 4, april: 4, maj: 5, may: 5, jun: 6, juni: 6, june: 6,
+  jul: 7, juli: 7, july: 7, aug: 8, augusti: 8, august: 8, sep: 9, sept: 9, september: 9, okt: 10, oct: 10, oktober: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12 };
+const WDAY = { söndag: 0, sunday: 0, måndag: 1, monday: 1, tisdag: 2, tuesday: 2, onsdag: 3, wednesday: 3, torsdag: 4, thursday: 4, fredag: 5, friday: 5, lördag: 6, saturday: 6 };
+const wdOf = s => WDAY[s] ?? (/^(sön|mån|tis|ons|tors|fre|lör)dags$/.test(s) ? WDAY[s.slice(0, -1)] : undefined); // "måndags" i "i måndags"
+const dayNum = s => { const m = String(s || '').match(/^(\d{1,2})(?::a|:e|a|st|nd|rd|th)?$/); return m ? +m[1] : null; }; // "1", "1:a", "1st"
+// Kalenderdagar från datumet till ref, räknat vid middagstid så att sommartid inte flyttar dagen. null om datumet inte finns (31/2).
+function daysBack(y, mo, d, ref) {
+  const x = new Date(ref); x.setHours(12, 0, 0, 0); x.setFullYear(y, mo - 1, d);
+  if (x.getFullYear() !== y || x.getMonth() !== mo - 1 || x.getDate() !== d) return null;
+  const r = new Date(ref); r.setHours(12, 0, 0, 0); return Math.round((r - x) / 864e5);
+}
+// Utan år: i år, eller förra året om dagen inte har kommit än i år och förra årets ligger inom MAXBACK ("28/12" skrivet i januari)
+function dateBack(mo, d, ys, ref) {
+  if (ys) return daysBack(+ys < 100 ? 2000 + +ys : +ys, mo, d, ref);
+  const y = new Date(ref).getFullYear(), b = daysBack(y, mo, d, ref); if (b === null || b >= 0) return b;
+  const b2 = daysBack(y - 1, mo, d, ref); return b2 !== null && b2 <= MAXBACK ? b2 : b;
+}
+// Ett talat klockslag som börjar på tk[j]: "halv sju", "kvart över sju", "tio i sju", "fem i halv sju", "half past seven",
+// "quarter to seven". [timme 0–11, minut, index efter], eller null. Förmiddag eller kväll avgörs sedan i interpretLocal.
+// digits: siffror räknas som minuter bara efter "kl" ("kl 5 över 7"; "kl fem över sju" har blivit siffror i numWords).
+const H12 = s => { const n = s in NUMW ? NUMW[s] : /^\d{1,2}$/.test(s || '') ? +s : NaN; return n >= 1 && n <= 12 ? n : null; };
+const SPOKEN_MIN = { fem: 5, five: 5, tio: 10, ten: 10, kvart: 15, quarter: 15, tjugo: 20, twenty: 20, half: 30 };
+function spoken(tk, j, digits) {
+  const w = tk[j] || '', a = tk[j + 1] || '', b = tk[j + 2] || '', min = SPOKEN_MIN[w] ?? (digits && /^(5|10|15|20|25)$/.test(w) ? +w : undefined);
+  let h;
+  if (w === 'halv' && (h = H12(a))) return [(h + 11) % 12, 30, j + 2];
+  if (min === undefined) return null;
+  if (/^(i|över)$/.test(a) && b === 'halv' && (h = H12(tk[j + 3]))) return [(h + 11) % 12, a === 'i' ? 30 - min : 30 + min, j + 4];
+  if (/^(över|past)$/.test(a) && (h = H12(b))) return [h % 12, min, j + 3];
+  if (min !== 30 && /^(i|to)$/.test(a) && (h = H12(b))) return [(h + 11) % 12, 60 - min, j + 3];
+  return null;
+}
+const AMPM = /^(?:kl\.?)?(\d{1,2})(?:[:.](\d{2}))?(am|pm)$/;
 function interpretLocal(text, ref, names) {
+  const bd = text.toLowerCase().match(BADDOSE); if (bd) return { type: 'baddose', when: bd[1] };
   // Skiljetecken bort, men inte decimalpunkten i 7.5 ("ris." -> "ris")
   const tk = numWords(text.toLowerCase().replace(/(\d),(\d)/g, '$1.$2').replace(/[,;!?]+|\.(?!\d)/g, ' ').split(/\s+/).filter(Boolean));
+  // "6 pm" -> "6pm", så att talet inte blir en dos och "pm" inte en del av namnet
+  for (let i = tk.length - 2; i >= 0; i--) if (/^(am|pm)$/.test(tk[i + 1]) && /^(?:kl\.?)?\d{1,2}(?:[:.]\d{2})?$/.test(tk[i])) tk.splice(i, 2, tk[i] + tk[i + 1]);
   const bad = badClock(tk); if (bad) return { type: 'badtime', when: bad.replace(/^kl\.?/, '') };
-  let ins = null, ago = null, clock = null, dur = null, day = 0, part = null; const words = [], agoAt = k => AGO.test(tk[k] || '');
+  let ins = null, ago = null, clock = null, dur = null, day = 0, part = null, explicit = false, dayErr = null, spk = null; const words = [], agoAt = k => AGO.test(tk[k] || '');
+  // Ett datum eller en veckodag: dagar bakåt (day), eller varför det inte går (dayErr; det första felet gäller)
+  const setDay = (back, when) => { if (dayErr) return; if (back === null) dayErr = { when, why: 'unclear' }; else if (back < 0) dayErr = { when, why: 'future' }; else if (back > MAXBACK) dayErr = { when, why: 'old' }; else { day = back; explicit = true; } };
+  // Den senaste sådana dagen; "i måndags" och "last monday" räknar inte i dag (då en vecka sedan), "monday" gör det
+  const weekday = (s, past) => { const b = (new Date(ref).getDay() - wdOf(s) + 7) % 7; setDay(b || (past ? 7 : 0), s); };
   for (let i = 0; i < tk.length; i++) {
     const w = tk[i], nx = tk[i + 1] || ''; let m;
     // Dagen: "igår", "i går", "yesterday", "i förrgår". Dagens del: "i morse", "imorse", "ikväll", "igår kväll", "last night"
@@ -854,6 +911,21 @@ function interpretLocal(text, ref, names) {
     if (w === 'iförrgår' || w === 'förrgår' || (w === 'i' && nx === 'förrgår')) { day = 2; if (w === 'i') i++; continue; }
     if (PART[w] != null || (/^i/.test(w) && PART[w.slice(1)] != null)) { part = PART[w] ?? PART[w.slice(1)]; continue; }
     if (/^(i|this|last|på|in|the)$/.test(w) && PART[nx] != null) { part = PART[nx]; i++; continue; }
+    // Datum: "2026-12-01", "1/12", "1/12/2026", "1 dec", "den 1:a december", "dec 1". "1/2" och "3/4" utan år är bråk ("1/2 pizza").
+    if (w === 'den' && ((dayNum(nx) !== null && MONTHS[tk[i + 2]]) || /^\d{1,2}\/\d{1,2}/.test(nx))) continue;
+    if ((m = w.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/))) { setDay(daysBack(+m[1], +m[2], +m[3], ref), w); continue; }
+    if ((m = w.match(/^(\d{1,2})\/(\d{1,2})(?:\/(\d{2}|\d{4}))?$/)) && (m[3] || !(+m[1] < +m[2] && +m[2] <= 4))) { setDay(dateBack(+m[2], +m[1], m[3], ref), w); continue; }
+    if (dayNum(w) !== null && MONTHS[nx]) { setDay(dateBack(MONTHS[nx], dayNum(w), null, ref), w + ' ' + nx); i++; continue; }
+    if (MONTHS[w] && dayNum(nx) !== null && !UNIT.test(tk[i + 2] || '')) { setDay(dateBack(MONTHS[w], dayNum(nx), null, ref), w + ' ' + nx); i++; continue; }
+    // Veckodag: "i måndags", "på fredag", "last monday", "on monday", och ett ensamt namn utom först i texten ("Sunday roast")
+    if (/^(i|på|on|last)$/.test(w) && wdOf(nx) !== undefined) { weekday(nx, w === 'last' || /dags$/.test(nx)); i++; continue; }
+    if (wdOf(w) !== undefined && (i > 0 || /dags$/.test(w))) { weekday(w, /dags$/.test(w)); continue; }
+    // "förra veckan", "last week", "i helgen": vilken dag? Inget loggas, och svaret ber om dagen
+    if ((/^(förra|förförra|last)$/.test(w) && /^(veckan|vecka|week|månaden|månad|month|året|år|year|helgen|weekend)$/.test(nx)) || (w === 'i' && nx === 'helgen')) { setDay(null, w + ' ' + nx); i++; continue; }
+    // "6pm", "kl 6:30 pm"; "kl" före ett talat klockslag eller en am/pm-tid hör till tiden
+    if ((m = w.match(AMPM))) { const h = +m[1], mi = +(m[2] || 0); if (h < 1 || h > 12 || mi > 59) return { type: 'badtime', when: w }; clock = [h % 12 + (m[3] === 'pm' ? 12 : 0), mi]; continue; }
+    if (/^(kl\.?|klockan|at|vid)$/.test(w) && (AMPM.test(nx) || spoken(tk, i + 1, true))) continue;
+    const sp = spoken(tk, i, /^(kl\.?|klockan|at)$/.test(tk[i - 1] || '')); if (sp) { spk = sp; i = sp[2] - 1; continue; }
     // "7,25 enheter" är en dos, inte klockan 07:25 (kommat har blivit en punkt ovan)
     if (!(/^\d+\.\d+$/.test(w) && UNIT.test(nx)) && (m = w.match(/^(?:kl\.?)?([01]?\d|2[0-3])[:.]([0-5]\d)$/))) { clock = [+m[1], +m[2]]; continue; }
     if ((m = w.match(/^(\d+(?:\.\d+)?)(u|e|ie|iu|units?|enheter|enhet|enh)$/))) { ins = +m[1]; continue; } // "4e", "4u", "4units", "4enhet"
@@ -882,21 +954,36 @@ function interpretLocal(text, ref, names) {
   // Tiden: en klocktid, annars en del av dagen, annars "för 20 min sen", annars nu; "igår" flyttar den en dag bakåt.
   // En del av dagen som inte har kommit än idag ("i kväll" skrivet kl 18) blir nu.
   const dayAt = (h, mi) => { const d = new Date(ref); d.setDate(d.getDate() - day); d.setHours(h, mi, 0, 0); return d.getTime(); };
-  const t = clock ? (day ? dayAt(clock[0], clock[1]) : atClock(clock[0], clock[1], ref)) : part != null ? (day ? dayAt(part, 0) : Math.min(dayAt(part, 0), ref))
-    : ago ? ref - ago * 6e4 - day * 864e5 : ref - day * 864e5, timed = !!(clock || ago || day || part != null);
+  if (dayErr) return { type: 'baddate', ...dayErr };
+  // Ett talat klockslag ("halv sju"): "i morse"/"i kväll" avgör förmiddag eller kväll; en annan dag utan det betyder kvällen;
+  // i dag det senaste av de två som har varit (upp till 2 h framåt betyder nu, som för klocktider). Klocktider i siffror
+  // ("kl 7") är som förut 07:00.
+  let spT = null;
+  if (spk && !clock) {
+    const [hh, mm] = spk;
+    if (part != null || day) clock = [hh + (part != null ? (part >= 12 ? 12 : 0) : 12), mm];
+    else spT = Math.min(ref, Math.max(...[hh, hh + 12].flatMap(h => [0, 1].map(b => { const d = new Date(ref); d.setDate(d.getDate() - b); d.setHours(h, mm, 0, 0); return d.getTime(); })).filter(x => x <= ref + AHEAD)));
+  }
+  // Ett skrivet datum gäller den dagen, också i dag: en tid senare än 2 h framåt den dagen loggar inget (förut blev den i går)
+  let t = spT ?? (clock ? (day || explicit ? dayAt(clock[0], clock[1]) : atClock(clock[0], clock[1], ref)) : part != null ? (day ? dayAt(part, 0) : Math.min(dayAt(part, 0), ref))
+    : ago ? ref - ago * 6e4 - day * 864e5 : ref - day * 864e5);
+  if (explicit && t > ref) { if (t - ref > AHEAD) return { type: 'baddate', when: `${ymd(t)} ${hm(t)}`, why: 'future' }; t = ref; }
+  const timed = !!(clock || ago || day || part != null || explicit || spT != null), exact = !!(clock || ago || spT != null);
+  // Tiden följer med svaret, så att interpret() kan låta den gälla före AI:ns (servern räknar dagen, inte AI:n)
+  const R = o => ({ t, ...o, timed, exact, back: day });
   const strs = words.filter(x => typeof x === 'string'), bare = words.find(x => typeof x === 'object' && 'n' in x), dose = ins ?? (bare ? bare.n : null);
   if (strs.some(w => BASAL.test(w)) || (strs.includes('long') && strs.includes('acting'))) {
     const brand = strs.find(w => BASAL.test(w) && !BASALW.test(w)), n = dose != null ? Math.round(dose * 10) / 10 : null;
-    return noteAt('Long-acting', [brand, n != null && n + (n === 1 ? ' unit' : ' units')].filter(Boolean).join(' '), null, t, timed, ref);
+    return R(noteAt('Long-acting', [brand, n != null && n + (n === 1 ? ' unit' : ' units')].filter(Boolean).join(' '), null, t, timed, ref));
   }
   const kind = (NOTE_WORDS.find(([, re]) => strs.some(w => re.test(w))) || [])[0];
-  if (kind && ins === null) return noteAt(kind, trim(words).map(x => typeof x === 'string' ? x : x.g || x.n).join(' '), okDur(dur), t, timed, ref);
+  if (kind && ins === null) return R(noteAt(kind, trim(words).map(x => typeof x === 'string' ? x : x.g || x.n).join(' '), okDur(dur), t, timed, ref));
   // En dos utan mat: "tog 2 enheter", "1.5 korr", "fiasp 4", "2 enheter för att jag låg högt". Ett tal utan "enheter" räcker
   // när ett ord säger att det är insulin eller en korrektion.
-  if (dose !== null && !kind && strs.every(w => NOFOOD.test(w) || EDGE.has(w) || WHY.test(w)) && (ins !== null || strs.some(w => NOFOOD.test(w) || WHY.test(w)))) return { type: 'meal', name: CORR, ins: dose, t, corr: true };
+  if (dose !== null && !kind && strs.every(w => NOFOOD.test(w) || EDGE.has(w) || WHY.test(w)) && (ins !== null || strs.some(w => NOFOOD.test(w) || WHY.test(w)))) return R({ type: 'meal', name: CORR, ins: dose, t, corr: true });
   // Högst 100 tecken, som överallt annars: ett längre namn fick sidan inte spara, och då nekades varje ändring (granskningen 2026-12-02)
   const raw = trim(strs.filter(w => !BOLUS.test(w))).join(' ').slice(0, 100).trim();
-  if (!raw || NOT_MEAL.test(text.trim())) return { type: 'other' };
+  if (!raw || NOT_MEAL.test(text.trim())) return R({ type: 'other' });
   // En måltid kräver en dos eller en känd rätt; annars är det troligen inte en måltid ("hej") och inget loggas
   const [name, known] = matchMeal(raw, names);
   // Ett tal utan "units/e/enheter" är en gissning, utom sist efter en känd rätt ("pizza 7"). En gissning sparas aldrig
@@ -906,26 +993,31 @@ function interpretLocal(text, ref, names) {
   // ett fel, medan en sparad rätt ("pizza") öppnade dialogen. Längre text utan dos är troligen inte en måltid.
   // typed: rätten som den skrevs, före matchningen mot kända rätter. Telegram frågar "Same as …?" när de skiljer sig.
   const typed = raw.charAt(0).toUpperCase() + raw.slice(1);
-  if (dose === null && !known) return raw.split(' ').length <= 4 ? { type: 'meal', name, ins: null, t, typed } : { type: 'other' };
-  return { type: 'meal', name, ins: dose, t, typed, ...(guess && { guess: true }) };
+  if (dose === null && !known) return R(raw.split(' ').length <= 4 ? { type: 'meal', name, ins: null, t, typed } : { type: 'other' });
+  return R({ type: 'meal', name, ins: dose, t, typed, ...(guess && { guess: true }) });
 }
 async function interpret(text, ref) {
   const names = mealNames(readDb()), L = interpretLocal(text, ref, names);
-  if (L.corr || L.kind === 'Long-acting' || L.type === 'badtime') return { ...L, via: 'rule' }; // en dos utan mat är entydig; AI:n behövs inte (och gjorde en anteckning av den)
+  // En dos utan mat är entydig; AI:n behövs inte (och gjorde en anteckning av den). En tid, dag eller dos som inte går att
+  // läsa loggar inget, vad AI:n än skulle säga.
+  if (L.corr || L.kind === 'Long-acting' || NOLOG.has(L.type)) return { ...L, via: 'rule' };
   let o;
   try {
     const r = await ollama({ stream: false, format: INTERPRET_SCHEMA, options: { temperature: 0 }, messages: [{ role: 'system', content: INTERPRET(names) }, { role: 'user', content: text }] }, AbortSignal.timeout(45e3));
     const j = await r.json(); logTokens('interpret', j); o = JSON.parse(j.message.content);
   } catch (e) { console.error('Reading the text with the simple reader:', aiErr(e)); return { ...L, via: 'simple' }; }
   const c = typeof o.clock === 'string' && o.clock.match(/^(\d{1,2})[:.](\d{2})$/);
-  if (c && !(+c[1] < 24 && +c[2] < 60)) return { type: 'badtime', when: o.clock, via: 'ai' };
-  // "igår kl 19": klockslaget den dagen. Utan klockslag och "för X min sen" gäller den enkla tolkarens tid, som redan
-  // förstår "igår", "i morse" och "i kväll"; har bara AI:n hittat dagen flyttas tiden så många dygn bakåt.
-  const dago = Number.isFinite(o.days_ago) && o.days_ago >= 1 && o.days_ago <= 7 ? Math.round(o.days_ago) : 0;
+  if (!L.exact && c && !(+c[1] < 24 && +c[2] < 60)) return { type: 'badtime', when: o.clock, via: 'ai' };
+  // Tiden räknar servern, inte AI:n (granskningen 2026-12-10: AI:n gjorde "i måndags" till fel vecka, "halv sju" till 16:30
+  // och "kvart över sju" kl 19:25 till 07:15). Har den enkla tolkaren hittat ett klockslag eller "för X min sen" gäller det.
+  // Har den bara hittat dagen ("igår", "1 dec", "i måndags") eller dagens del gäller den dagen, med AI:ns klockslag om
+  // AI:n hittade ett som tolkaren inte förstod ("igår vid sjutiden"). Bara när tolkaren inte hittade något används AI:ns dag.
+  const dago = L.timed ? L.back || 0 : Number.isFinite(o.days_ago) && o.days_ago >= 1 && o.days_ago <= 7 ? Math.round(o.days_ago) : 0;
   const dayAt = (h, mi) => { const d = new Date(ref); d.setDate(d.getDate() - dago); d.setHours(h, mi, 0, 0); return d.getTime(); };
-  const t = c && +c[1] < 24 && +c[2] < 60 ? (dago ? dayAt(+c[1], +c[2]) : atClock(+c[1], +c[2], ref)) : Number.isFinite(o.minutes_ago) && o.minutes_ago > 0 && o.minutes_ago <= 1440 ? ref - o.minutes_ago * 6e4 - dago * 864e5
-    : L.t && L.t !== ref ? L.t : ref - dago * 864e5;
-  const timed = !!c || (Number.isFinite(o.minutes_ago) && o.minutes_ago > 0) || dago > 0 || (L.t && L.t !== ref);
+  const mins = Number.isFinite(o.minutes_ago) && o.minutes_ago > 0 && o.minutes_ago <= 1440 ? o.minutes_ago : 0;
+  const t = L.exact ? L.t : c ? (dago ? dayAt(+c[1], +c[2]) : atClock(+c[1], +c[2], ref)) : mins ? ref - mins * 6e4 - dago * 864e5
+    : L.timed ? L.t : ref - dago * 864e5;
+  const timed = !!(L.timed || c || mins || dago);
   if (o.type === 'note' && KINDS.includes(o.note_kind)) return { ...noteAt(o.note_kind, cleanName(o.note_text || '').slice(0, 200), okDur(o.duration_minutes), t, timed, ref), via: 'ai' };
   const name = /^(correction|korrigering|korrektion|correction dose|korrigeringsdos)$/i.test(cleanName(o.meal || '')) ? CORR : cleanName(o.meal || '');
   if (o.type !== 'meal' || !name) return { type: 'other', via: 'ai' };
@@ -1009,6 +1101,17 @@ const newCode = () => ({ code: String(crypto.randomInt(10000000, 100000000)), co
 // "Same as …?" gäller. Knappen hör till en bestämd fråga; ett skrivet "ja" ett halvt dygn senare vet man inte vad det svarar på.
 const ASK_MS = 30 * 6e4, SAME_MS = 24 * 36e5;
 const RESEND = ' To log it, send the meal again with the time you ate, for example <i>pizza 7,5 enheter kl 19:30</i>.';
+// Svaret när inget loggas för att tiden, dagen eller dosen inte gick att läsa: samma i Telegram (tg: HTML) och på dashboarden
+const NOLOG = new Set(['badtime', 'baddate', 'baddose']);
+function noLogText(r, tg) {
+  const q = s => tg ? `<i>${he(s)}</i>` : s;
+  if (r.type === 'badtime') return tg ? `${q(r.when)} is not a time of day, so nothing was logged. Send it again with a time like <i>kl 19:30</i>, or without a time to log it now.`
+    : `${r.when} is not a time of day, so nothing was logged. Write a time like 19:30, or leave it out to log it now.`;
+  if (r.type === 'baddose') return `${q(r.when)} is not a dose that can be logged, so nothing was logged. Write it like ${q('7.5 units')}.`;
+  if (r.why === 'future') return `${q(r.when)} is in the future, so nothing was logged.`;
+  if (r.why === 'old') return `${q(r.when)} is more than ${MAXBACK} days ago, so nothing was logged. Log it without the date, then change the day with Edit on the dashboard.`;
+  return `I couldn't tell which day ${q(r.when)} is, so nothing was logged. Write a date like ${q('1/12')} or ${q('1 dec')}, a day like ${q('igår')} or ${q('i måndags')}, or leave it out to log it now.`;
+}
 let tg = { ...TG0 }, tgErr = '', tgAbort = null, tgPending = null;
 // Oläsbar telegram.json: den förra versionen (telegram.json.bak) tas tillbaka. Förut började boten om från noll och
 // tappade token, kopplingen och de inlärda namnen.
@@ -1048,7 +1151,7 @@ const tgSay = (text, extra = {}) => {
 // och en rad för att rätta ett skrivfel med ett tryck: Change dose (bara måltider) och Change time
 const buttons = (id, save, meal = true) => ({ reply_markup: { inline_keyboard: [[{ text: 'Undo', callback_data: 'u:' + id }, ...(save ? [{ text: 'Save to Meals', callback_data: 's:' + id }] : [])],
   [...(meal ? [{ text: '✏️ Change dose', callback_data: 'v:' + id }] : []), { text: '🕒 Change time', callback_data: 'w:' + id }]] } });
-const HELP = 'Tell me what you ate and how much insulin you took, for example:\n<i>pizza 7,5 enheter</i>\n<i>gröt 4e för 20 min sen</i>\n<i>kebab 6 units at 19:30</i>\n\nInsulin without food: <i>1,5 enheter ingen mat</i>.\nNotes work too: <i>promenad 45 min</i>, <i>två öl</i>.\n/undo removes the last thing you logged. The buttons under each log change the dose or the time.\n/fav puts the meals you log most as buttons under the text field.\n/all lists everything you\'ve logged, tap one to log it again. Search with / and a word: <i>/kyckling</i>. <b>Count as one</b> joins meals you wrote in different ways, and <b>Rename</b> changes a name.\n/week and /month send a summary of your numbers.';
+const HELP = 'Tell me what you ate and how much insulin you took, for example:\n<i>pizza 7,5 enheter</i>\n<i>gröt 4e för 20 min sen</i>\n<i>kebab 6 units at 19:30</i>\nAn earlier day: <i>tacos 6 e i måndags kl 18</i>, <i>lasagne 5 e 1/12 halv sju</i>.\n\nInsulin without food: <i>1,5 enheter ingen mat</i>.\nNotes work too: <i>promenad 45 min</i>, <i>två öl</i>.\n/undo removes the last thing you logged. The buttons under each log change the dose or the time.\n/fav puts the meals you log most as buttons under the text field.\n/all lists everything you\'ve logged, tap one to log it again. Search with / and a word: <i>/kyckling</i>. <b>Count as one</b> joins meals you wrote in different ways, and <b>Rename</b> changes a name.\n/week and /month send a summary of your numbers.';
 const COMMANDS = [{ command: 'fav', description: 'Buttons for the meals you log most' }, { command: 'all', description: 'Everything you have logged. Search: /kyckling' }, { command: 'undo', description: 'Remove the last thing you logged' }, { command: 'week', description: 'Summary of the last 7 days' }, { command: 'month', description: 'Month in review' }, { command: 'help', description: 'How to log' }];
 
 // ---------- Rapporter i Telegram: veckan och månaden i text ----------
@@ -1719,7 +1822,7 @@ async function tgHandle(u) {
     : Object.keys(tg.sameQ || {}).length ? 'Answer that question with the buttons under it: <b>Same</b> or <b>New meal</b>.'
     : 'There is no open question right now. Send the meal again, for example <i>pizza 7,5 enheter</i>.');
   const r = await interpret((text.startsWith(FAV) ? text.slice(FAV.length) : text).slice(0, 300), m.date * 1000);
-  if (r.type === 'badtime') return tgSay(`<i>${he(r.when)}</i> is not a time of day, so nothing was logged. Send it again with a time like <i>kl 19:30</i>, or without a time to log it now.`);
+  if (NOLOG.has(r.type)) return tgSay(noLogText(r, true));
   if (r.type === 'other') {
     // "chopchop?" eller "kyckling" som inte blev en måltid: visa de rätter man loggat som passar, så är det ett tryck att logga
     // Inte för frågor, hälsningar och ja/nej ("vad åt jag?", "hej", ett sent "ja" på en fråga som gått ut)
@@ -2300,7 +2403,7 @@ function route(req, res, u) {
       if (typeof text !== 'string' || !text.trim() || text.length > 300) return send(res, { error: 'Type what you ate, e.g. pizza 7.5 units' }, 400);
       r = await interpret(text.trim(), Date.now());
       if (r.type === 'other') return send(res, { error: 'That doesn\'t look like a meal, a dose or a note. Try: pizza 7.5 units' }, 422);
-      if (r.type === 'badtime') return send(res, { error: `${r.when} is not a time of day, so nothing was logged. Write a time like 19:30, or leave it out to log it now.` }, 422);
+      if (NOLOG.has(r.type)) return send(res, { error: noLogText(r, false) }, 422);
       // Liknar en rätt man loggat förut med ett annat namn: fråga först. Frågan sparas i minnet (de 20 senaste, ett dygn,
       // som i Telegram).
       const sm = sameAs(r);

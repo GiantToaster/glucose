@@ -1364,9 +1364,11 @@ function ghostHTML(m) {
 // annars kunde samma korrektion räknas till både lunchen och ett mellanmål efter den. En korrektion samtidigt som nästa
 // måltid hör till den.
 // Användarens önskemål 2026-12-09: se om och hur mycket man tog i korrektion efter en måltid. Bara fakta, inget råd.
+// Två måltider loggade samma minut (t.ex. pizza och sallad var för sig): korrektionerna räknas på en av dem (högst id), inte
+// på båda. Förut räknades de två gånger i "Average total dose" (granskningen 2026-12-10).
 const CORR_MS = 5 * 36e5;
 function corrAfter(m) {
-  if (isCorr(m.name)) return [];
+  if (isCorr(m.name) || db.log.some(x => !isCorr(x.name) && x.t === m.t && x.id > m.id)) return [];
   const next = db.log.reduce((a, x) => !isCorr(x.name) && x.id !== m.id && x.t > m.t && x.t < a ? x.t : a, m.t + CORR_MS + 1);
   return db.log.filter(x => isCorr(x.name) && x.t >= m.t && x.t <= m.t + CORR_MS && x.t < next).sort((a, b) => a.t - b.t);
 }
