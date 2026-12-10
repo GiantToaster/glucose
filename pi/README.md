@@ -110,17 +110,20 @@ Det ger användaren `pi` rätt att köra just `systemctl restart glucose-dashboa
 Efter det behövs lösenordet inte för uppladdningar, och `raspberry.txt` kan tas bort från datorn.
 Ångra: `ssh -t pi "sudo rm /etc/sudoers.d/020_glucose-dashboard"`.
 
-### Installera Pi:ns uppdateringar från dashboarden
+### Installera uppdateringar och starta om Pi:n från dashboarden
 
-Rutan Raspberry Pi har en knapp **Install updates** under Updates. Den kör `apt-get update` och `apt-get upgrade` på
-Pi:n, med loggen i rutan. För att knappen ska få göra det kör du det här en gång:
+Rutan Raspberry Pi har två knappar under Updates. **Install updates** kör `apt-get update` och `apt-get upgrade` på
+Pi:n, med loggen i rutan. **Restart the Pi** startar om Pi:n (aldrig medan uppdateringar installeras), och rutan säger
+när dashboarden är tillbaka. Båda kräver två tryck. För att knapparna ska få göra det kör du det här en gång (igen om du
+körde det innan omstarten fanns):
 
 ```powershell
-ssh -t pi "sudo bash glucose/pi/allow-upgrade.sh"
+ssh -t pi "sudo bash glucose/pi/allow-upgrade.sh"   # från datorn
+sudo bash ~/glucose/pi/allow-upgrade.sh             # eller på Pi:n själv
 ```
 
 Det lägger in en egen tjänst, `glucose-upgrade.service`, som gör uppdateringen. Användaren `pi` får starta just den
-tjänsten utan lösenord, inget annat. Dashboarden kan alltså inte välja paket eller köra andra kommandon. Tjänsten tar
+tjänsten och köra `systemctl reboot` utan lösenord, inget annat. Dashboarden kan alltså inte välja paket eller köra andra kommandon. Tjänsten tar
 aldrig bort paket och behåller ändrade inställningsfiler. Den fortsätter även om dashboarden startas om under tiden.
 Är lösenkoden avstängd kan alla i hemnätet trycka på knappen; slå på den under Settings → Passcode om det inte är
 önskat. Ångra:

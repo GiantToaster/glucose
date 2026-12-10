@@ -2263,10 +2263,16 @@ function upgradeState() {
     const ms = v => { const m = String(v || '').match(/^@(\d+)/); return m ? +m[1] * 1e3 : 0; };
     let log = ''; try { const fd = fs.openSync(UPLOG, 'r'), n = fs.fstatSync(fd).size, b = Buffer.alloc(Math.min(n, 6000)); fs.readSync(fd, b, 0, b.length, n - b.length); fs.closeSync(fd); log = b.toString('utf8').split('\n').slice(-15).join('\n').trim(); } catch {}
     const start = ms(p.ExecMainStartTimestamp), end = ms(p.ExecMainExitTimestamp);
-    done({ installed: !err && p.LoadState === 'loaded', running: p.ActiveState === 'activating' || p.ActiveState === 'active', start, end,
-      ok: start && end >= start ? p.Result === 'success' && p.ExecMainStatus === '0' : null, rebootNeeded: fs.existsSync('/run/reboot-required'), log });
+    canReboot().then(reboot => done({ reboot, installed: !err && p.LoadState === 'loaded', running: p.ActiveState === 'activating' || p.ActiveState === 'active', start, end,
+      ok: start && end >= start ? p.Result === 'success' && p.ExecMainStatus === '0' : null, rebootNeeded: fs.existsSync('/run/reboot-required'), log }));
   }));
 }
+// Restart the Pi (användarens önskemål 2026-12-10): tillåten när sudo-regeln från pi/allow-upgrade.sh har med
+// "systemctl reboot". sudo -n -l listar reglerna utan lösenord; svaret sparas en minut.
+let rebootOk = { t: 0, v: false };
+const canReboot = () => Date.now() - rebootOk.t < 6e4 ? Promise.resolve(rebootOk.v) : new Promise(done => cp.execFile('sudo', ['-n', '-l'], { timeout: 5e3 }, (err, out) => {
+  rebootOk = { t: Date.now(), v: !err && /NOPASSWD:.*\/systemctl reboot\b/.test(String(out)) }; done(rebootOk.v);
+}));
 function upgradeStart() {
   return new Promise(done => cp.execFile('sudo', ['-n', 'systemctl', 'start', '--no-block', UPG], { timeout: 1e4 }, (err, out, errOut) =>
     done(err ? (/password|not allowed|sudoers/i.test(String(errOut)) ? 'The Pi does not allow this yet. Run pi/allow-upgrade.sh on the Pi once (see pi/README.md).' : 'Could not start: ' + String(errOut || err.message).split('\n')[0]) : null)));
@@ -2274,7 +2280,7 @@ function upgradeStart() {
 
 // Vilka metoder varje adress tar emot. Annan metod ger 405 med Allow, en okänd /api-adress 404 (förut fick båda sidan
 // index.html med 200, så ett stavfel syntes som ett JSON-fel långt senare). Anrop som gör något är POST.
-const ROUTES = { '/api/bye': 'POST', '/api/now': 'GET', '/api/llu': 'POST', '/api/export': 'GET', '/api/stats': 'GET', '/api/pi': 'GET', '/api/pi/refresh': 'POST', '/api/pi/upgrade': 'GET,POST',
+const ROUTES = { '/api/bye': 'POST', '/api/now': 'GET', '/api/llu': 'POST', '/api/export': 'GET', '/api/stats': 'GET', '/api/pi': 'GET', '/api/pi/refresh': 'POST', '/api/pi/upgrade': 'GET,POST', '/api/pi/reboot': 'POST',
   '/api/readings': 'GET', '/api/outcomes': 'GET', '/api/profile': 'GET', '/api/login': 'POST', '/api/logout': 'POST', '/api/import': 'POST', '/api/db': 'GET,PUT',
   '/api/quicklog': 'POST', '/api/dishes': 'GET', '/api/telegram': 'GET,POST', '/api/telegram/off': 'POST', '/api/telegram/code': 'POST', '/api/autostart': 'GET,POST', '/api/telegram/pi': 'POST',
   '/api/telegram/stale': 'POST', '/api/telegram/report': 'POST', '/api/weekly': 'GET', '/api/year': 'GET', '/api/curves': 'GET', '/api/month': 'GET',
@@ -2363,6 +2369,17 @@ function route(req, res, u) {
     piCache = null; // antalet väntande uppdateringar räknas om nästa gång
     for (let i = 0; i < 10; i++) { const n = await upgradeState(); if (n.running || n.start > s.start) return send(res, { upgrade: n }); await sleep(300); }
     send(res, { upgrade: await upgradeState() });
+  });
+  // Restart the Pi: aldrig mitt i en uppdatering (dpkg som avbryts kan lämna trasiga paket). Svaret skickas först, och
+  // omstarten kommer 1,5 s senare, så att sidan hinner få det.
+  if (u.pathname === '/api/pi/reboot') return body(req, res, async () => {
+    const s = await upgradeState();
+    if (!s) return send(res, { error: DEMO ? 'Not available in demo mode.' : 'Only on the Raspberry Pi.' }, 400);
+    if (s.running) return send(res, { error: 'Updates are being installed. Restart when they are done.' }, 409);
+    if (!s.reboot) return send(res, { error: 'The Pi does not allow this yet. Run pi/allow-upgrade.sh on the Pi once more (see pi/README.md).' }, 409);
+    send(res, { ok: 1 });
+    console.log('Restarting the Raspberry Pi (Restart the Pi in the dashboard).');
+    setTimeout(() => cp.execFile('sudo', ['-n', 'systemctl', 'reboot'], { timeout: 3e4 }, e => { if (e) console.error('Restart the Pi:', e.message); }), 1500);
   });
   // Högst 400 dygn per anrop (sidan ber om ett dygn i taget); förut gav from=0 hela historiken i ett svar
   if (u.pathname === '/api/readings') {

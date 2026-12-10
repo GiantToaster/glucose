@@ -2876,9 +2876,25 @@ function upHtml(s) {
     : s.ok === true ? `Last run ${when(s.end)}: done.` : s.ok === false ? `Last run ${when(s.end)}: stopped with an error. See the log.`
     : 'Installs the waiting updates. No packages are removed, and changed settings files are kept.';
   return `<div class="piup"><div class="piupb"><button type="button" id="piup"${s.running ? ' disabled' : ''}>${s.running ? 'Installing…' : 'Install updates'}</button>`
-    + `<span class="mut" id="piupst">${esc(st)}${s.rebootNeeded && !s.running ? ' <b>A restart of the Pi is needed to finish.</b>' : ''}</span></div>`
+    + (s.reboot ? `<button type="button" id="pirb"${s.running ? ' disabled title="Wait until the updates are installed"' : ''}>Restart the Pi</button>` : '') + '</div>'
+    + `<span class="mut" id="piupst">${esc(st)}${s.rebootNeeded && !s.running ? ' <b>A restart of the Pi is needed to finish.</b>' : ''}</span>`
+    + (s.reboot ? '' : '<span class="mut">To restart the Pi from here too, run <code>pi/allow-upgrade.sh</code> on the Pi once more.</span>')
     + (s.log ? `<details${s.running ? ' open' : ''}><summary>Log</summary><pre>${esc(s.log)}</pre></details>` : '') + '</div>';
 }
+// Restart the Pi (användarens önskemål 2026-12-10): två tryck, sedan väntar sidan tills servern först slutat svara och
+// sedan svarar igen (högst 5 min), och kör pistatus. Under tiden säger rutan vad som händer.
+let rbArmed = 0;
+function waitForPi(t0, down) {
+  api('/api/now').then(() => {
+    if (!down && Date.now() - t0 < 6e4) return setTimeout(() => waitForPi(t0, false), 3e3); // stängs fortfarande ner
+    if (!down) return piSay('The Pi did not restart. Try again, or restart it from a terminal.', true);
+    loadPi(true).then(() => { $('pisr').textContent = 'The Pi has restarted and the dashboard is back.'; });
+  }, () => {
+    if (Date.now() - t0 > 5 * 6e4) return piSay('The Pi has not answered for 5 minutes. Check that it has power and network.', true);
+    setTimeout(() => waitForPi(t0, true), 5e3);
+  });
+}
+const piSay = (t, again) => { if ($('piupst')) $('piupst').textContent = t; $('pisr').textContent = t; if (again) ['piup', 'pirb'].forEach(id => { if ($(id)) $(id).disabled = false; }); };
 async function pollUp() {
   upPoll = null;
   let s; try { s = (await api('/api/pi/upgrade')).upgrade; } catch { if ($('dpi').open) upPoll = setTimeout(pollUp, 1e4); return; }
@@ -2889,6 +2905,17 @@ async function pollUp() {
   $('pisr').textContent = s.ok ? 'The updates are installed.' : 'The update stopped with an error. The log is under Updates.';
 }
 $('dpi').addEventListener('click', async e => {
+  const r = e.target.closest('#pirb');
+  if (r) {
+    if (Date.now() - rbArmed > 8000) { rbArmed = Date.now(); r.textContent = 'Press again to restart'; return; }
+    rbArmed = 0; r.disabled = true; if ($('piup')) $('piup').disabled = true; r.textContent = 'Restarting…';
+    try {
+      const j = await api('/api/pi/reboot', { method: 'POST', body: '{}' });
+      if (j.error) throw Object.assign(new Error(j.error), { shown: true });
+      piSay('Restarting the Pi. The dashboard is back in about a minute; this box shows when.'); waitForPi(Date.now(), false);
+    } catch (err) { r.textContent = 'Restart the Pi'; piSay(err.shown ? err.message : 'The dashboard server did not answer. Try again.', true); }
+    return;
+  }
   const b = e.target.closest('#piup'); if (!b) return;
   if (Date.now() - upArmed > 8000) { upArmed = Date.now(); b.textContent = 'Press again to install'; return; }
   upArmed = 0; b.disabled = true; b.textContent = 'Starting…';

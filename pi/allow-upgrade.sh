@@ -1,11 +1,14 @@
 #!/bin/bash
-# Låter dashboarden installera Pi:ns uppdateringar: knappen "Install updates" i rutan Raspberry Pi.
-# Körs en gång, från datorn:   ssh -t pi "sudo bash glucose/pi/allow-upgrade.sh"
+# Låter dashboarden installera Pi:ns uppdateringar och starta om Pi:n: knapparna "Install updates" och "Restart the Pi"
+# i rutan Raspberry Pi. Körs en gång (igen om du körde det innan omstarten fanns), från datorn:
+#   ssh -t pi "sudo bash glucose/pi/allow-upgrade.sh"
+# eller på Pi:n själv:   sudo bash ~/glucose/pi/allow-upgrade.sh
 #
 # Uppdateringen är en egen tjänst (glucose-upgrade.service) som kör apt-get update och apt-get upgrade, med utskriften i
 # /var/log/glucose-upgrade.log. Som egen tjänst fortsätter den även om dashboarden startas om under tiden (t.ex. när
-# Node uppdateras). Användaren pi får starta just den tjänsten utan lösenord, inget annat: dashboarden kan inte välja
-# paket eller kommandon. upgrade (inte full-upgrade) tar aldrig bort paket, och ändrade inställningsfiler behålls.
+# Node uppdateras). Användaren pi får starta just den tjänsten och starta om Pi:n (systemctl reboot) utan lösenord,
+# inget annat: dashboarden kan inte välja paket eller kommandon. upgrade (inte full-upgrade) tar aldrig bort paket, och
+# ändrade inställningsfiler behålls.
 # Ta bort det igen:
 #   sudo rm /etc/sudoers.d/021_glucose-upgrade /etc/systemd/system/glucose-upgrade.service /usr/local/sbin/glucose-upgrade
 #   sudo systemctl daemon-reload
@@ -55,9 +58,10 @@ EOF
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
 printf '%s\n' \
-  "# The glucose dashboard: $USER_NAME may start the update service without a password (Install updates in the dashboard)." \
-  "$USER_NAME ALL=(root) NOPASSWD: $SYSTEMCTL start --no-block glucose-upgrade.service" > "$tmp"
+  "# The glucose dashboard: $USER_NAME may start the update service and restart the Pi without a password" \
+  "# (Install updates and Restart the Pi in the dashboard)." \
+  "$USER_NAME ALL=(root) NOPASSWD: $SYSTEMCTL start --no-block glucose-upgrade.service, $SYSTEMCTL reboot" > "$tmp"
 visudo -cf "$tmp" >/dev/null
 install -m 0440 -o root -g root "$tmp" "$RULE"
 visudo -c >/dev/null
-echo "Done: the dashboard can now install the Pi's updates (Raspberry Pi > Updates > Install updates)."
+echo "Done: the dashboard can now install the Pi's updates and restart the Pi (Raspberry Pi > Updates)."
