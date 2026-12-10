@@ -2261,10 +2261,17 @@ function upgradeState() {
   return new Promise(done => cp.execFile('systemctl', ['show', UPG, '--timestamp=unix', '-p', 'LoadState,ActiveState,Result,ExecMainStartTimestamp,ExecMainExitTimestamp,ExecMainStatus'], { timeout: 5e3 }, (err, out) => {
     const p = Object.fromEntries(String(out || '').split('\n').filter(Boolean).map(l => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
     const ms = v => { const m = String(v || '').match(/^@(\d+)/); return m ? +m[1] * 1e3 : 0; };
-    let log = ''; try { const fd = fs.openSync(UPLOG, 'r'), n = fs.fstatSync(fd).size, b = Buffer.alloc(Math.min(n, 6000)); fs.readSync(fd, b, 0, b.length, n - b.length); fs.closeSync(fd); log = b.toString('utf8').split('\n').slice(-15).join('\n').trim(); } catch {}
-    const start = ms(p.ExecMainStartTimestamp), end = ms(p.ExecMainExitTimestamp);
-    canReboot().then(reboot => done({ reboot, installed: !err && p.LoadState === 'loaded', running: p.ActiveState === 'activating' || p.ActiveState === 'active', start, end,
-      ok: start && end >= start ? p.Result === 'success' && p.ExecMainStatus === '0' : null, rebootNeeded: fs.existsSync('/run/reboot-required'), log }));
+    // Tiderna läses ur loggen ("Started 2026-12-10 21:04", sist "Finished …" eller "Stopped with an error (code n) …"):
+    // systemd glömmer en färdig engångstjänsts tider när den lämnar minnet, så de var tomma efter en lyckad körning.
+    let head = '', tail = '', mt = 0;
+    try { const fd = fs.openSync(UPLOG, 'r'), st = fs.fstatSync(fd), n = st.size, h = Buffer.alloc(Math.min(n, 300)), b = Buffer.alloc(Math.min(n, 6000)); mt = st.mtimeMs;
+      fs.readSync(fd, h, 0, h.length, 0); fs.readSync(fd, b, 0, b.length, n - b.length); fs.closeSync(fd); head = h.toString('utf8'); tail = b.toString('utf8').replace(/\r/g, ''); } catch {}
+    const at = s => { const m = String(s || '').match(/(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d)/); return m ? new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5]).getTime() : 0; };
+    const running = p.ActiveState === 'activating' || p.ActiveState === 'active', start = at((head.match(/^Started (.+)$/m) || [])[1]) || ms(p.ExecMainStartTimestamp);
+    const fin = tail.match(/^Finished (.+)$/m), bad = tail.match(/^(Stopped with an error.*|Could not fetch the list of updates\.)$/m);
+    const ok = running || !start ? null : fin ? true : bad || (p.Result && p.Result !== 'success') ? false : null;
+    canReboot().then(reboot => done({ reboot, installed: !err && p.LoadState === 'loaded', running, start, end: ok === null ? 0 : fin ? at(fin[1]) : at(bad && bad[1]) || mt,
+      ok, rebootNeeded: fs.existsSync('/run/reboot-required'), log: tail.split('\n').slice(-15).join('\n').trim() }));
   }));
 }
 // Restart the Pi (användarens önskemål 2026-12-10): tillåten när sudo-regeln från pi/allow-upgrade.sh har med

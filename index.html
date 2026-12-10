@@ -245,8 +245,11 @@ dialog::backdrop{background:rgba(5,8,10,.55);backdrop-filter:blur(3px)}
 .pih{display:flex;gap:6px;align-items:center}.pih button:not(.icon){padding:6px 12px;font-size:var(--fs-sm)}
 .pigrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(330px,100%),1fr));gap:12px;align-items:start}
 .pis{border:1px solid var(--bd);border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:5px;min-width:0}
-.piup{margin-top:6px;padding-top:10px;border-top:1px solid var(--bd);display:flex;flex-direction:column;gap:8px;font-size:var(--fs-sm)}.piupb{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center}.piupb button{padding:6px 12px;font-size:var(--fs-sm)}
-.piup summary{cursor:pointer;color:var(--mut)}.piup pre{margin:6px 0 0;max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:var(--fs-xs);background:var(--sub);border-radius:8px;padding:8px 10px}
+.pish{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px;margin-bottom:3px}.pish h3{margin:0}
+.piact{display:flex;flex-wrap:wrap;gap:6px}.piact button{padding:4px 10px;font-size:var(--fs-sm)}
+.pilog{font-size:var(--fs-sm);margin-top:2px}.pilog summary{cursor:pointer;color:var(--mut);width:max-content}.pilog summary:hover{color:var(--fg)}
+.pilog pre{margin:6px 0 0;max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:var(--fs-xs);background:var(--sub);border-radius:8px;padding:8px 10px}
+.pis .fine{margin:4px 0 0}
 .pis h3{margin:0 0 3px;font-size:var(--fs-base)}.pis.app{border-color:color-mix(in srgb,var(--ok) 35%,var(--bd))}
 .pir{display:grid;grid-template-columns:minmax(0,42%) minmax(0,1fr);gap:10px;font-size:var(--fs-sm);align-items:baseline}
 .pir>span:last-child{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
@@ -2857,29 +2860,32 @@ function renderPi(p) {
   const row = r => r.list
     ? `<div class="pir pil"><span class="mut">${esc(r.k)}</span><ul>${r.list.map(x => `<li>${piV(x)}</li>`).join('')}</ul></div>`
     : `<div class="pir"><span class="mut">${esc(r.k)}</span><span>${r.s ? `<i class="pd" data-s="${r.s}" aria-hidden="true"></i>` : ''}${piV(r.v)}${r.s === 'warn' ? '<span class="sr"> (warning)</span>' : r.s === 'crit' ? '<span class="sr"> (problem)</span>' : ''}</span></div>`;
-  const card = (h, rows, cls = '', extra = '') => `<section class="pis${cls}"><h3>${esc(h)}</h3>${rows.map(row).join('')}${extra}</section>`;
+  const card = (h, rows, cls = '') => `<section class="pis${cls}"><h3>${esc(h)}</h3>${rows.map(row).join('')}</section>`;
   const msgs = [...crit, ...warn];
   $('pisr').textContent = (lvl === 'ok' ? 'Everything looks fine.' : [crit.length && piN(crit.length, 'problem'), warn.length && piN(warn.length, 'warning')].filter(Boolean).join(', ') + ': ' + msgs.join('; ') + '.') + ` Updated ${hhmm(p.at)}.`;
   setHTML($('pibody'), `<div class="pisum" data-l="${lvl}"><b>${lvl === 'ok' ? 'Everything looks fine' : [crit.length && piN(crit.length, 'problem'), warn.length && piN(warn.length, 'warning')].filter(Boolean).join(', ')}</b>${msgs.length ? `<ul>${msgs.map(x => `<li>${piV(x)}</li>`).join('')}</ul>` : ''}</div>
-    <div class="pigrid">${card('Glucose dashboard', app.rows, ' app')}${p.missing ? card('Raspberry Pi', [{ k: 'pistatus', v: 'Not installed on this computer, so only the dashboard is shown.' }]) : p.error ? card('Raspberry Pi', [{ k: 'pistatus', v: 'Could not run: ' + p.error, s: 'warn' }]) : (p.sections || []).map(x => card(x.h, x.rows, '', x.h === 'Updates' ? upHtml(p.upgrade) : '')).join('')}</div>`);
+    <div class="pigrid">${card('Glucose dashboard', app.rows, ' app')}${p.missing ? card('Raspberry Pi', [{ k: 'pistatus', v: 'Not installed on this computer, so only the dashboard is shown.' }]) : p.error ? card('Raspberry Pi', [{ k: 'pistatus', v: 'Could not run: ' + p.error, s: 'warn' }]) : (p.sections || []).map(x => x.h === 'Updates' ? upCard(x, p.upgrade, row) : card(x.h, x.rows)).join('')}</div>`);
   if (p.upgrade && p.upgrade.running && !upPoll) upPoll = setTimeout(pollUp, 5e3);
 }
 // Install updates under Updates (användarens önskemål 2026-12-10): Pi:ns apt-uppdateringar, som en egen tjänst på Pi:n
 // (pi/allow-upgrade.sh). Två tryck, som "Log anyway", eftersom den tar några minuter och kan starta om tjänster på Pi:n.
 // Medan den pågår frågar sidan var femte sekund (bara när rutan är öppen); när den är klar körs pistatus igen.
 let upArmed = 0, upPoll = null;
-function upHtml(s) {
-  if (!s) return '';
-  if (!s.installed) return '<div class="piup"><p class="mut">To install updates from here, run <code>pi/allow-upgrade.sh</code> on the Pi once (see pi/README.md).</p></div>';
-  const when = t => `${dayLabel(t).toLowerCase()} ${hhmm(t)}`;
-  const st = s.running ? `Installing, started ${hhmm(s.start)}. It takes a few minutes, and the dashboard keeps working.`
-    : s.ok === true ? `Last run ${when(s.end)}: done.` : s.ok === false ? `Last run ${when(s.end)}: stopped with an error. See the log.`
-    : 'Installs the waiting updates. No packages are removed, and changed settings files are kept.';
-  return `<div class="piup"><div class="piupb"><button type="button" id="piup"${s.running ? ' disabled' : ''}>${s.running ? 'Installing…' : 'Install updates'}</button>`
-    + (s.reboot ? `<button type="button" id="pirb"${s.running ? ' disabled title="Wait until the updates are installed"' : ''}>Restart the Pi</button>` : '') + '</div>'
-    + `<span class="mut" id="piupst">${esc(st)}${s.rebootNeeded && !s.running ? ' <b>A restart of the Pi is needed to finish.</b>' : ''}</span>`
-    + (s.reboot ? '' : '<span class="mut">To restart the Pi from here too, run <code>pi/allow-upgrade.sh</code> on the Pi once more.</span>')
-    + (s.log ? `<details${s.running ? ' open' : ''}><summary>Log</summary><pre>${esc(s.log)}</pre></details>` : '') + '</div>';
+// Kortet Updates: knapparna i rubrikraden, resultatet som vanliga rader (Last install, Restart needed) och loggen som en
+// liten utfällbar rad. Förut stod knappen, en förklarande mening och loggen under raderna och såg påklistrade ut.
+function upCard(x, s, row) {
+  const when = t => `${dayLabel(t).toLowerCase()} ${hhmm(t)}`, on = s && s.installed;
+  const act = !on ? '' : `<div class="piact"><button type="button" id="piup"${s.running ? ' disabled' : ''} title="Runs apt upgrade on the Pi. No packages are removed, and changed settings files are kept.">${s.running ? 'Installing…' : 'Install updates'}</button>`
+    + (s.reboot ? `<button type="button" id="pirb"${s.running ? ' disabled title="Wait until the updates are installed"' : ''}>Restart Pi</button>` : '') + '</div>';
+  const st = !on ? null : s.running ? ['Installing', `started ${hhmm(s.start)}, takes a few minutes`] : s.ok === true ? ['Last install', `${when(s.end)}, done`, 'ok']
+    : s.ok === false ? ['Last install', `${when(s.end)}, stopped with an error`, 'crit'] : ['Last install', 'not from here yet'];
+  const stRow = st ? `<div class="pir"><span class="mut">${st[0]}</span><span id="piupst">${st[2] ? `<i class="pd" data-s="${st[2]}" aria-hidden="true"></i>` : ''}${esc(st[1])}</span></div>` : '';
+  const more = on && s.rebootNeeded && !s.running ? row({ k: 'Restart needed', v: 'yes, to finish the updates', s: 'warn' }) : '';
+  const hint = !s ? '' : !on ? 'To install updates from here, run <code>pi/allow-upgrade.sh</code> on the Pi once (see pi/README.md).'
+    : !s.reboot ? 'To restart the Pi from here too, run <code>pi/allow-upgrade.sh</code> on the Pi once more.' : '';
+  return `<section class="pis"><div class="pish"><h3>${esc(x.h)}</h3>${act}</div>${x.rows.map(row).join('')}${stRow}${more}`
+    + (on && s.log ? `<details class="pilog"${s.running ? ' open' : ''}><summary>Show log</summary><pre>${esc(s.log)}</pre></details>` : '')
+    + (hint ? `<p class="mut fine">${hint}</p>` : '') + '</section>';
 }
 // Restart the Pi (användarens önskemål 2026-12-10): två tryck, sedan väntar sidan tills servern först slutat svara och
 // sedan svarar igen (högst 5 min), och kör pistatus. Under tiden säger rutan vad som händer.
