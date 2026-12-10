@@ -2255,41 +2255,60 @@ function piStatus(force) {
 // Användarens önskemål 2026-12-10. Uppdateringen är en egen tjänst på Pi:n (pi/allow-upgrade.sh, körs en gång med sudo):
 // dashboarden får bara starta den, och den fortsätter även om dashboarden startas om under tiden. null = finns inte här
 // (inte Linux, eller demo). installed = skriptet har körts; running, start/end (ms), ok, rebootNeeded och loggens slut.
-const UPG = 'glucose-upgrade.service', UPLOG = '/var/log/glucose-upgrade.log';
+// Full upgrade (också 2026-12-10) är en andra tjänst med samma skript och logg, som kör apt full-upgrade: den får ta bort
+// paket, t.ex. libcamera0.7 när libcamera0.8 ersätter det. held = paket som den vanliga körningen fick hålla tillbaka.
+const UPG = 'glucose-upgrade.service', UPGF = 'glucose-full-upgrade.service', UPLOG = '/var/log/glucose-upgrade.log';
 function upgradeState() {
   if (DEMO || process.platform !== 'linux') return Promise.resolve(null);
-  return new Promise(done => cp.execFile('systemctl', ['show', UPG, '--timestamp=unix', '-p', 'LoadState,ActiveState,Result,ExecMainStartTimestamp,ExecMainExitTimestamp,ExecMainStatus'], { timeout: 5e3 }, (err, out) => {
-    const p = Object.fromEntries(String(out || '').split('\n').filter(Boolean).map(l => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
+  return new Promise(done => cp.execFile('systemctl', ['show', UPG, UPGF, '--timestamp=unix', '-p', 'LoadState,ActiveState,Result,ExecMainStartTimestamp,ExecMainExitTimestamp,ExecMainStatus'], { timeout: 5e3 }, (err, out) => {
+    // En block per tjänst, åtskilda av en tom rad
+    const [p, pf = {}] = String(out || '').split(/\n\s*\n/).map(b => Object.fromEntries(b.split('\n').filter(Boolean).map(l => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)])));
     const ms = v => { const m = String(v || '').match(/^@(\d+)/); return m ? +m[1] * 1e3 : 0; };
     // Tiderna läses ur loggen ("Started 2026-12-10 21:04", sist "Finished …" eller "Stopped with an error (code n) …"):
     // systemd glömmer en färdig engångstjänsts tider när den lämnar minnet, så de var tomma efter en lyckad körning.
-    let head = '', tail = '', mt = 0;
-    try { const fd = fs.openSync(UPLOG, 'r'), st = fs.fstatSync(fd), n = st.size, h = Buffer.alloc(Math.min(n, 300)), b = Buffer.alloc(Math.min(n, 6000)); mt = st.mtimeMs;
-      fs.readSync(fd, h, 0, h.length, 0); fs.readSync(fd, b, 0, b.length, n - b.length); fs.closeSync(fd); head = h.toString('utf8'); tail = b.toString('utf8').replace(/\r/g, ''); } catch {}
+    // Hela loggen läses (en körning skriver några hundra kB som mest): apt:s sammanfattning ("… and 3 not upgraded.") står
+    // före uppackningen, långt från slutet.
+    let all = '', mt = 0;
+    try { const st = fs.statSync(UPLOG); mt = st.mtimeMs; if (st.size < 8e6) all = fs.readFileSync(UPLOG, 'utf8').replace(/\r/g, ''); } catch {}
+    const head = all.slice(0, 300), tail = all.slice(-6000), sum = [...all.matchAll(/^\d+ upgraded, \d+ newly installed, \d+ to remove and (\d+) not upgraded\.$/gm)].pop();
     const at = s => { const m = String(s || '').match(/(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d)/); return m ? new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5]).getTime() : 0; };
-    const running = p.ActiveState === 'activating' || p.ActiveState === 'active', start = at((head.match(/^Started (.+)$/m) || [])[1]) || ms(p.ExecMainStartTimestamp);
+    const act = x => x.ActiveState === 'activating' || x.ActiveState === 'active', running = act(p) || act(pf), start = at((head.match(/^Started (.+)$/m) || [])[1]) || ms(p.ExecMainStartTimestamp);
     const fin = tail.match(/^Finished (.+)$/m), bad = tail.match(/^(Stopped with an error.*|Could not fetch the list of updates\.)$/m);
-    const ok = running || !start ? null : fin ? true : bad || (p.Result && p.Result !== 'success') ? false : null;
-    canReboot().then(reboot => done({ reboot, installed: !err && p.LoadState === 'loaded', running, start, end: ok === null ? 0 : fin ? at(fin[1]) : at(bad && bad[1]) || mt,
-      ok, rebootNeeded: fs.existsSync('/run/reboot-required'), log: tail.split('\n').slice(-15).join('\n').trim() }));
+    const ok = running || !start ? null : fin ? true : bad || [p, pf].some(x => x.Result && x.Result !== 'success') ? false : null;
+    sudoRules().then(r => done({ reboot: r.reboot, full: r.full && pf.LoadState === 'loaded', installed: !err && p.LoadState === 'loaded', running, start, end: ok === null ? 0 : fin ? at(fin[1]) : at(bad && bad[1]) || mt,
+      ok, fullRun: /\(full upgrade\)/.test(head), held: !running && ok && sum ? +sum[1] : 0, rebootNeeded: fs.existsSync('/run/reboot-required'), log: tail.split('\n').slice(-15).join('\n').trim() }));
   }));
 }
 // Restart the Pi (användarens önskemål 2026-12-10): tillåten när sudo-regeln från pi/allow-upgrade.sh har med
-// "systemctl reboot". sudo -n -l listar reglerna utan lösenord; svaret sparas en minut.
-let rebootOk = { t: 0, v: false };
-const canReboot = () => Date.now() - rebootOk.t < 6e4 ? Promise.resolve(rebootOk.v) : new Promise(done => cp.execFile('sudo', ['-n', '-l'], { timeout: 5e3 }, (err, out) => {
+// "systemctl reboot", och Full upgrade när den har med glucose-full-upgrade.service. sudo -n -l listar reglerna utan
+// lösenord; svaret sparas en minut.
+let sudoOk = { t: 0, v: { reboot: false, full: false } };
+const sudoRules = () => Date.now() - sudoOk.t < 6e4 ? Promise.resolve(sudoOk.v) : new Promise(done => cp.execFile('sudo', ['-n', '-l'], { timeout: 5e3 }, (err, out) => {
   // Utan terminal bryter sudo raderna vid 80 tecken, så "/usr/bin/systemctl reboot" kan hamna på en egen rad:
   // blanktecken slås ihop först. [^()]* håller sökningen inom regeln som börjar med NOPASSWD.
-  rebootOk = { t: Date.now(), v: !err && /NOPASSWD:[^()]*\/systemctl reboot\b/.test(String(out).replace(/\s+/g, ' ')) }; done(rebootOk.v);
+  const o = String(out).replace(/\s+/g, ' '), has = re => !err && re.test(o);
+  sudoOk = { t: Date.now(), v: { reboot: has(/NOPASSWD:[^()]*\/systemctl reboot\b/), full: has(/NOPASSWD:[^()]*\/systemctl start --no-block glucose-full-upgrade\.service\b/) } }; done(sudoOk.v);
 }));
-function upgradeStart() {
-  return new Promise(done => cp.execFile('sudo', ['-n', 'systemctl', 'start', '--no-block', UPG], { timeout: 1e4 }, (err, out, errOut) =>
+// Vad en full-upgrade skulle göra, innan den körs: apt-get -s simulerar bara (utan root och utan att låsa apt), utifrån
+// listan från senaste apt update. "Inst namn [gammal] (ny …)" är en uppgradering, utan [gammal] ett nytt paket.
+let previewRun = null;
+function upgradePreview() {
+  return previewRun || (previewRun = new Promise(done => cp.execFile('apt-get', ['-s', '-o', 'Debug::NoLocking=1', 'full-upgrade'], { timeout: 6e4, maxBuffer: 8e6, env: { ...process.env, LC_ALL: 'C' } }, (err, out) => {
+    previewRun = null;
+    if (err) return done({ error: 'Could not work out what a full upgrade would do: ' + String(err.message).split('\n')[0] });
+    const o = { upgrade: [], install: [], remove: [] };
+    for (const l of String(out).split('\n')) { let m = l.match(/^Inst (\S+) (\[)?/); if (m) (m[2] ? o.upgrade : o.install).push(m[1]); else if ((m = l.match(/^Remv (\S+)/))) o.remove.push(m[1]); }
+    done(o);
+  })));
+}
+function upgradeStart(full) {
+  return new Promise(done => cp.execFile('sudo', ['-n', 'systemctl', 'start', '--no-block', full ? UPGF : UPG], { timeout: 1e4 }, (err, out, errOut) =>
     done(err ? (/password|not allowed|sudoers/i.test(String(errOut)) ? 'The Pi does not allow this yet. Run pi/allow-upgrade.sh on the Pi once (see pi/README.md).' : 'Could not start: ' + String(errOut || err.message).split('\n')[0]) : null)));
 }
 
 // Vilka metoder varje adress tar emot. Annan metod ger 405 med Allow, en okänd /api-adress 404 (förut fick båda sidan
 // index.html med 200, så ett stavfel syntes som ett JSON-fel långt senare). Anrop som gör något är POST.
-const ROUTES = { '/api/bye': 'POST', '/api/now': 'GET', '/api/llu': 'POST', '/api/export': 'GET', '/api/stats': 'GET', '/api/pi': 'GET', '/api/pi/refresh': 'POST', '/api/pi/upgrade': 'GET,POST', '/api/pi/reboot': 'POST',
+const ROUTES = { '/api/bye': 'POST', '/api/now': 'GET', '/api/llu': 'POST', '/api/export': 'GET', '/api/stats': 'GET', '/api/pi': 'GET', '/api/pi/refresh': 'POST', '/api/pi/upgrade': 'GET,POST', '/api/pi/upgrade/preview': 'GET', '/api/pi/reboot': 'POST',
   '/api/readings': 'GET', '/api/outcomes': 'GET', '/api/profile': 'GET', '/api/login': 'POST', '/api/logout': 'POST', '/api/import': 'POST', '/api/db': 'GET,PUT',
   '/api/quicklog': 'POST', '/api/dishes': 'GET', '/api/telegram': 'GET,POST', '/api/telegram/off': 'POST', '/api/telegram/code': 'POST', '/api/autostart': 'GET,POST', '/api/telegram/pi': 'POST',
   '/api/telegram/stale': 'POST', '/api/telegram/report': 'POST', '/api/weekly': 'GET', '/api/year': 'GET', '/api/curves': 'GET', '/api/month': 'GET',
@@ -2365,16 +2384,23 @@ function route(req, res, u) {
   if (u.pathname === '/api/stats') return send(res, stats());
   // GET som gör något (kör pistatus, laddar AI-modellen): bara från sidan själv. Kontrollen stod förut efter /api/pi, så den
   // nåddes aldrig för just den adressen.
-  if ((u.pathname === '/api/ai' || u.pathname === '/api/pi') && !fromPage(req)) return send(res, { error: 'Open this from the dashboard.' }, 403);
+  if ((u.pathname === '/api/ai' || u.pathname === '/api/pi' || u.pathname === '/api/pi/upgrade/preview') && !fromPage(req)) return send(res, { error: 'Open this from the dashboard.' }, 403);
   if (u.pathname === '/api/pi') { Promise.all([piStatus(false), upgradeState()]).then(([p, upgrade]) => send(res, { ...p, app: appHealth(), upgrade })); return; }
   if (u.pathname === '/api/pi/refresh') return body(req, res, () => Promise.all([piStatus(true), upgradeState()]).then(([p, upgrade]) => send(res, { ...p, app: appHealth(), upgrade })));
   // Install updates: GET är läget (sidan frågar var femte sekund medan den pågår), POST startar
   if (u.pathname === '/api/pi/upgrade' && req.method === 'GET') return upgradeState().then(s => send(res, s ? { upgrade: s } : { error: 'Not available here.' }, s ? 200 : 404));
-  if (u.pathname === '/api/pi/upgrade') return body(req, res, async () => {
+  if (u.pathname === '/api/pi/upgrade/preview') return upgradeState().then(async s => {
+    if (!s) return send(res, { error: DEMO ? 'Not available in demo mode.' : 'Only on the Raspberry Pi.' }, 400);
+    const p = await upgradePreview(); send(res, p, p.error ? 500 : 200);
+  });
+  // POST {} = Install updates, POST {full: true} = Full upgrade
+  if (u.pathname === '/api/pi/upgrade') return body(req, res, async b => {
     const s = await upgradeState();
     if (!s) return send(res, { error: DEMO ? 'Not available in demo mode.' : 'Only on the Raspberry Pi.' }, 400);
     if (s.running) return send(res, { upgrade: s });
-    const err = await upgradeStart(); if (err) return send(res, { error: err }, 409);
+    const full = b.full === true;
+    if (full && !s.full) return send(res, { error: 'The Pi does not allow a full upgrade yet. Run pi/allow-upgrade.sh on the Pi once more (see pi/README.md).' }, 409);
+    const err = await upgradeStart(full); if (err) return send(res, { error: err }, 409);
     piCache = null; // antalet väntande uppdateringar räknas om nästa gång
     for (let i = 0; i < 10; i++) { const n = await upgradeState(); if (n.running || n.start > s.start) return send(res, { upgrade: n }); await sleep(300); }
     send(res, { upgrade: await upgradeState() });

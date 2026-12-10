@@ -245,8 +245,15 @@ dialog::backdrop{background:rgba(5,8,10,.55);backdrop-filter:blur(3px)}
 .pih{display:flex;gap:6px;align-items:center}.pih button:not(.icon){padding:6px 12px;font-size:var(--fs-sm)}
 .pigrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(330px,100%),1fr));gap:12px;align-items:start}
 .pis{border:1px solid var(--bd);border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:5px;min-width:0}
-.pish{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px;margin-bottom:3px}.pish h3{margin:0}
-.piact{display:flex;flex-wrap:wrap;gap:6px}.piact button{padding:4px 10px;font-size:var(--fs-sm)}
+.upst{--c:var(--ok);border:1px solid color-mix(in srgb,var(--c) 45%,transparent);background:color-mix(in srgb,var(--c) 9%,var(--card));border-radius:10px;padding:10px 12px;display:grid;gap:4px;margin:2px 0 6px}
+.upst[data-l=warn]{--c:var(--sys)}.upst[data-l=crit]{--c:var(--low)}.upst[data-l=run]{--c:var(--note)}
+.upst b{font-size:var(--fs-base)}.upst b::before{content:'';display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--c);margin-right:8px;vertical-align:1px}
+.upst[data-l=run] b::before{animation:uppulse 1.4s ease-in-out infinite}@keyframes uppulse{50%{opacity:.25}}
+@media(prefers-reduced-motion:reduce){.upst[data-l=run] b::before{animation:none}}
+.upst p{margin:0;font-size:var(--fs-sm);color:var(--mut);text-wrap:pretty}
+.piact{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}.piact button{padding:6px 12px;font-size:var(--fs-sm)}
+.upq{display:grid;gap:3px;font-size:var(--fs-sm);border-top:1px solid color-mix(in srgb,var(--c) 30%,transparent);padding-top:7px;margin-top:4px}
+.upq div{display:grid;grid-template-columns:72px minmax(0,1fr);gap:8px}.upq span{overflow-wrap:anywhere}.upq .rm{color:var(--low);font-weight:600}
 .pilog{font-size:var(--fs-sm);margin-top:2px}.pilog summary{cursor:pointer;color:var(--mut);width:max-content}.pilog summary:hover{color:var(--fg)}
 .pilog pre{margin:6px 0 0;max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:var(--fs-xs);background:var(--sub);border-radius:8px;padding:8px 10px}
 .pis .fine{margin:4px 0 0}
@@ -2867,29 +2874,53 @@ function renderPi(p) {
     <div class="pigrid">${card('Glucose dashboard', app.rows, ' app')}${p.missing ? card('Raspberry Pi', [{ k: 'pistatus', v: 'Not installed on this computer, so only the dashboard is shown.' }]) : p.error ? card('Raspberry Pi', [{ k: 'pistatus', v: 'Could not run: ' + p.error, s: 'warn' }]) : (p.sections || []).map(x => x.h === 'Updates' ? upCard(x, p.upgrade, row) : card(x.h, x.rows)).join('')}</div>`);
   if (p.upgrade && p.upgrade.running && !upPoll) upPoll = setTimeout(pollUp, 5e3);
 }
-// Install updates under Updates (användarens önskemål 2026-12-10): Pi:ns apt-uppdateringar, som en egen tjänst på Pi:n
-// (pi/allow-upgrade.sh). Två tryck, som "Log anyway", eftersom den tar några minuter och kan starta om tjänster på Pi:n.
-// Medan den pågår frågar sidan var femte sekund (bara när rutan är öppen); när den är klar körs pistatus igen.
-let upArmed = 0, upPoll = null;
-// Kortet Updates: knapparna i rubrikraden, resultatet som vanliga rader (Last install, Restart needed) och loggen som en
-// liten utfällbar rad. Förut stod knappen, en förklarande mening och loggen under raderna och såg påklistrade ut.
+// Kortet Updates (användarens önskemål 2026-12-10, omgjort samma kväll för att bli tydligare). Överst en statusruta som
+// säger vad som gäller nu, med det man bör göra som huvudknapp: Up to date, N updates waiting, N updates need a full
+// upgrade, Restart needed, Installing eller ett fel. Under den pistatus historik, ihopslagen till färre rader, och loggen.
+// Install updates, Full upgrade och Restart Pi kräver två tryck; Full upgrade visar först vad som ändras (den får ta
+// bort paket). Medan en installation pågår frågar sidan var femte sekund (bara när rutan är öppen).
+let upArmed = 0, fuArmed = 0, rbArmed = 0, upPoll = null;
+const UPL = { piup: 'Install updates', pifu: 'Full upgrade', pirb: 'Restart Pi' };
+const upN = (n, one, many) => `${n} ${n === 1 ? one : many}`;
 function upCard(x, s, row) {
   const when = t => `${dayLabel(t).toLowerCase()} ${hhmm(t)}`, on = s && s.installed;
-  const act = !on ? '' : `<div class="piact"><button type="button" id="piup"${s.running ? ' disabled' : ''} title="Runs apt upgrade on the Pi. No packages are removed, and changed settings files are kept.">${s.running ? 'Installing…' : 'Install updates'}</button>`
-    + (s.reboot ? `<button type="button" id="pirb"${s.running ? ' disabled title="Wait until the updates are installed"' : ''}>Restart Pi</button>` : '') + '</div>';
-  const st = !on ? null : s.running ? ['Installing', `started ${hhmm(s.start)}, takes a few minutes`] : s.ok === true ? ['Last install', `${when(s.end)}, done`, 'ok']
-    : s.ok === false ? ['Last install', `${when(s.end)}, stopped with an error`, 'crit'] : ['Last install', 'not from here yet'];
-  const stRow = st ? `<div class="pir"><span class="mut">${st[0]}</span><span id="piupst">${st[2] ? `<i class="pd" data-s="${st[2]}" aria-hidden="true"></i>` : ''}${esc(st[1])}</span></div>` : '';
-  const more = on && s.rebootNeeded && !s.running ? row({ k: 'Restart needed', v: 'yes, to finish the updates', s: 'warn' }) : '';
-  const hint = !s ? '' : !on ? 'To install updates from here, run <code>pi/allow-upgrade.sh</code> on the Pi once (see pi/README.md).'
-    : !s.reboot ? 'To restart the Pi from here too, run <code>pi/allow-upgrade.sh</code> on the Pi once more.' : '';
-  return `<section class="pis"><div class="pish"><h3>${esc(x.h)}</h3>${act}</div>${x.rows.map(row).join('')}${stRow}${more}`
-    + (on && s.log ? `<details class="pilog"${s.running ? ' open' : ''}><summary>Show log</summary><pre>${esc(s.log)}</pre></details>` : '')
-    + (hint ? `<p class="mut fine">${hint}</p>` : '') + '</section>';
+  const R = Object.fromEntries(x.rows.map(r => [r.k, r])), num = k => R[k] ? parseInt(R[k].v, 10) : NaN;
+  const pending = num('Pending updates'), tot = R['Upgrade runs (total)'] && String(R['Upgrade runs (total)'].v).match(/^(\d+)(?: \((\d+) packages? upgraded\))?/);
+  // Historiken: pistatus fem rader blir tre (Last upgrade, Recent runs, In total). Okända rader (om pistatus ändras) visas som de är.
+  const known = new Set(['Pending updates', 'Last upgrade', 'Upgrade runs (7 days)', 'Upgrade runs (30 days)', 'Upgrade runs (total)']);
+  const lu = R['Last upgrade'] && String(R['Last upgrade'].v).match(/^(\d{4})-(\d\d)-(\d\d)$/);
+  const hist = [
+    !on && R['Pending updates'],
+    R['Last upgrade'] && { k: 'Last upgrade', v: lu ? dayLabel(new Date(+lu[1], lu[2] - 1, +lu[3]).getTime()) : R['Last upgrade'].v },
+    (R['Upgrade runs (7 days)'] || R['Upgrade runs (30 days)']) && { k: 'Recent runs', v: [R['Upgrade runs (7 days)'] && `${R['Upgrade runs (7 days)'].v} in 7 days`, R['Upgrade runs (30 days)'] && `${R['Upgrade runs (30 days)'].v} in 30 days`].filter(Boolean).join(', ') },
+    tot && { k: 'In total', v: `${upN(+tot[1], 'run', 'runs')}${tot[2] ? `, ${upN(+tot[2], 'package', 'packages')}` : ''}` },
+    ...x.rows.filter(r => !known.has(r.k)),
+  ].filter(Boolean);
+  if (!on) {
+    const hint = s ? '<p class="mut fine">To install updates from here, run <code>pi/allow-upgrade.sh</code> on the Pi once (see pi/README.md).</p>' : '';
+    return `<section class="pis"><h3>${esc(x.h)}</h3>${hist.map(row).join('')}${hint}</section>`;
+  }
+  const last = s.end ? `Last install ${when(s.end)}${s.fullRun ? ' (full upgrade)' : ''}.` : '';
+  const held = s.held > 0 && pending > 0, n = pending > 0 ? pending : 0;
+  // [nivå, rubrik, text, huvudknapp]
+  const st = s.running ? ['run', s.fullRun ? 'Running a full upgrade' : 'Installing updates', `Started ${hhmm(s.start)}. It takes a few minutes; the log below follows along.`, '']
+    : s.ok === false ? ['crit', 'The last install stopped with an error', `${dayLabel(s.end)} ${hhmm(s.end)}. The log below says why. Try again in a while.`, 'piup']
+    : held ? ['warn', `${upN(n, 'update needs', 'updates need')} a full upgrade`, s.full ? 'They replace an older package, which has to be removed. The first press shows exactly what changes.'
+      : 'They replace an older package, which has to be removed. Run <code>sudo apt full-upgrade</code> on the Pi, or run <code>pi/allow-upgrade.sh</code> once more to do it from here.', s.full ? 'pifu' : '']
+    : n ? ['warn', `${upN(n, 'update', 'updates')} waiting`, last || 'Counted at the last apt update.', 'piup']
+    : s.rebootNeeded ? ['warn', 'Restart needed', `Installed updates, such as a new kernel, take effect after a restart. It takes about a minute.${s.reboot ? '' : ' Run <code>pi/allow-upgrade.sh</code> once more to restart from here.'}`, s.reboot ? 'pirb' : '']
+    : ['ok', 'Up to date', last || 'No updates waiting.', ''];
+  const btn = (id, show, title) => !show ? '' : `<button type="button" id="${id}"${st[3] === id ? ' class="p"' : ''}${s.running ? ' disabled' : ''} title="${title}">${s.running && id !== 'pirb' ? (id === 'pifu') === !!s.fullRun ? 'Installing…' : UPL[id] : UPL[id]}</button>`;
+  const buttons = [['piup', !(held && s.full) || s.running, 'Runs apt upgrade on the Pi. No packages are removed, and changed settings files are kept.'],
+    ['pifu', held && s.full || s.running && s.fullRun, 'Runs apt full-upgrade, which may also remove packages. The first press shows what would change.'],
+    ['pirb', s.reboot, s.running ? 'Wait until the updates are installed' : 'Restarts the Pi. The dashboard is back in about a minute.']]
+    .sort((p, q) => (q[0] === st[3]) - (p[0] === st[3])).map(b => btn(...b)).join('');
+  return `<section class="pis"><h3>${esc(x.h)}</h3><div class="upst" data-l="${st[0]}"><b>${esc(st[1])}</b><p id="piupst">${st[2]}</p><div class="upq" id="pifuq" hidden></div><div class="piact">${buttons}</div></div>`
+    + hist.map(row).join('')
+    + (s.log ? `<details class="pilog"${s.running ? ' open' : ''}><summary>Log of the last install</summary><pre>${esc(s.log)}</pre></details>` : '') + '</section>';
 }
-// Restart the Pi (användarens önskemål 2026-12-10): två tryck, sedan väntar sidan tills servern först slutat svara och
-// sedan svarar igen (högst 5 min), och kör pistatus. Under tiden säger rutan vad som händer.
-let rbArmed = 0;
+// Restart Pi: efter två tryck väntar sidan tills servern först slutat svara och sedan svarar igen (högst 5 min), och kör
+// pistatus. Under tiden säger rutan vad som händer.
 function waitForPi(t0, down) {
   api('/api/now').then(() => {
     if (!down && Date.now() - t0 < 6e4) return setTimeout(() => waitForPi(t0, false), 3e3); // stängs fortfarande ner
@@ -2900,7 +2931,8 @@ function waitForPi(t0, down) {
     setTimeout(() => waitForPi(t0, true), 5e3);
   });
 }
-const piSay = (t, again) => { if ($('piupst')) $('piupst').textContent = t; $('pisr').textContent = t; if (again) ['piup', 'pirb'].forEach(id => { if ($(id)) $(id).disabled = false; }); };
+const piSay = (t, again) => { if ($('piupst')) $('piupst').textContent = t; $('pisr').textContent = t; if (again) Object.keys(UPL).forEach(id => { if ($(id)) { $(id).disabled = false; $(id).textContent = UPL[id]; } }); };
+const upErr = err => err.shown ? err.message : err.server || 'The dashboard server did not answer. Try again.';
 async function pollUp() {
   upPoll = null;
   let s; try { s = (await api('/api/pi/upgrade')).upgrade; } catch { if ($('dpi').open) upPoll = setTimeout(pollUp, 1e4); return; }
@@ -2910,26 +2942,48 @@ async function pollUp() {
   await loadPi(true); // klart: pistatus igen, så att antalet väntande uppdateringar stämmer
   $('pisr').textContent = s.ok ? 'The updates are installed.' : 'The update stopped with an error. The log is under Updates.';
 }
+async function upStart(b, full) {
+  Object.keys(UPL).forEach(id => { if ($(id)) $(id).disabled = true; }); b.textContent = 'Starting…';
+  try {
+    const j = await api('/api/pi/upgrade', { method: 'POST', body: JSON.stringify(full ? { full: true } : {}) });
+    if (j.error) throw Object.assign(new Error(j.error), { shown: true });
+    piLast.upgrade = j.upgrade; renderPi(piLast); $('pisr').textContent = full ? 'Running a full upgrade on the Pi.' : 'Installing updates on the Pi.';
+  } catch (err) { piSay(upErr(err), true); }
+}
+// Full upgrade, första trycket: vad apt full-upgrade skulle göra (apt-get -s på Pi:n), med det som tas bort överst.
+async function upPreview(b) {
+  b.disabled = true; b.textContent = 'Checking…';
+  try {
+    const j = await api('/api/pi/upgrade/preview');
+    if (j.error) throw Object.assign(new Error(j.error), { shown: true });
+    const list = a => esc(a.slice(0, 8).join(', ') + (a.length > 8 ? ` and ${a.length - 8} more` : ''));
+    const parts = [['Removes', j.remove, 'rm'], ['Upgrades', j.upgrade, ''], ['Installs', j.install, '']].filter(p => p[1].length);
+    if (!parts.length) { piSay('Nothing to upgrade any more. Press Refresh to count again.', true); return; }
+    const q = $('pifuq'); setHTML(q, parts.map(([k, a, c]) => `<div><span class="mut">${k}</span><span${c ? ` class="${c}"` : ''}>${list(a)}</span></div>`).join('')); q.hidden = false;
+    $('piupst').textContent = j.remove.length ? 'This is what a full upgrade would do. Removed packages are only the ones replaced by newer ones.' : 'This is what a full upgrade would do. Nothing is removed.';
+    fuArmed = Date.now(); b.disabled = false; b.textContent = 'Press again to upgrade';
+  } catch (err) { piSay(upErr(err), true); }
+}
 $('dpi').addEventListener('click', async e => {
-  const r = e.target.closest('#pirb');
+  const r = e.target.closest('#pirb'), u = e.target.closest('#piup'), f = e.target.closest('#pifu');
   if (r) {
     if (Date.now() - rbArmed > 8000) { rbArmed = Date.now(); r.textContent = 'Press again to restart'; return; }
-    rbArmed = 0; r.disabled = true; if ($('piup')) $('piup').disabled = true; r.textContent = 'Restarting…';
+    rbArmed = 0; Object.keys(UPL).forEach(id => { if ($(id)) $(id).disabled = true; }); r.textContent = 'Restarting…';
     try {
       const j = await api('/api/pi/reboot', { method: 'POST', body: '{}' });
       if (j.error) throw Object.assign(new Error(j.error), { shown: true });
       piSay('Restarting the Pi. The dashboard is back in about a minute; this box shows when.'); waitForPi(Date.now(), false);
-    } catch (err) { r.textContent = 'Restart the Pi'; piSay(err.shown ? err.message : 'The dashboard server did not answer. Try again.', true); }
+    } catch (err) { piSay(upErr(err), true); }
     return;
   }
-  const b = e.target.closest('#piup'); if (!b) return;
-  if (Date.now() - upArmed > 8000) { upArmed = Date.now(); b.textContent = 'Press again to install'; return; }
-  upArmed = 0; b.disabled = true; b.textContent = 'Starting…';
-  try {
-    const j = await api('/api/pi/upgrade', { method: 'POST', body: '{}' });
-    if (j.error) throw Object.assign(new Error(j.error), { shown: true });
-    piLast.upgrade = j.upgrade; renderPi(piLast); $('pisr').textContent = 'Installing updates on the Pi.';
-  } catch (err) { b.disabled = false; b.textContent = 'Install updates'; $('piupst').textContent = err.shown ? err.message : 'The dashboard server did not answer. Try again.'; }
+  if (u) {
+    if (Date.now() - upArmed > 8000) { upArmed = Date.now(); u.textContent = 'Press again to install'; return; }
+    upArmed = 0; return upStart(u, false);
+  }
+  if (f) {
+    if (Date.now() - fuArmed > 6e4) return upPreview(f); // en minut att läsa listan
+    fuArmed = 0; return upStart(f, true);
+  }
 });
 async function loadPi(fresh) {
   const b = $('pirf'); b.disabled = true; b.textContent = 'Checking…';

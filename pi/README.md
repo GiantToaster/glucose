@@ -112,7 +112,7 @@ Efter det behövs lösenordet inte för uppladdningar, och `raspberry.txt` kan t
 
 ### Installera uppdateringar och starta om Pi:n från dashboarden
 
-Rutan Raspberry Pi har två knappar under Updates. **Install updates** kör `apt-get update` och `apt-get upgrade --with-new-pkgs` på
+Rutan Raspberry Pi har knappar under Updates. **Install updates** kör `apt-get update` och `apt-get upgrade --with-new-pkgs` på
 Pi:n, med loggen i rutan. **Restart Pi** startar om Pi:n (aldrig medan uppdateringar installeras), och rutan säger
 när dashboarden är tillbaka. Båda kräver två tryck. För att knapparna ska få göra det kör du det här en gång (igen när
 skriptet har ändrats):
@@ -125,12 +125,14 @@ sudo bash ~/glucose/pi/allow-upgrade.sh             # eller på Pi:n själv
 Det lägger in en egen tjänst, `glucose-upgrade.service`, som gör uppdateringen. Användaren `pi` får starta just den
 tjänsten och köra `systemctl reboot` utan lösenord, inget annat. Dashboarden kan alltså inte välja paket eller köra andra kommandon. Tjänsten tar
 aldrig bort paket och behåller ändrade inställningsfiler. Paket som behöver nya beroenden, som en ny kernel,
-installeras i stället för att hållas tillbaka. Den fortsätter även om dashboarden startas om under tiden.
+installeras i stället för att hållas tillbaka. Paket som ändå hålls tillbaka, för att ett gammalt paket måste tas bort
+(t.ex. när ett bibliotek byter version), visas som **Held back**, och då kommer knappen **Full upgrade** fram. Den kör
+`apt full-upgrade`. Första trycket visar vad som skulle uppgraderas, installeras och tas bort; andra trycket kör. Den fortsätter även om dashboarden startas om under tiden.
 Är lösenkoden avstängd kan alla i hemnätet trycka på knappen; slå på den under Settings → Passcode om det inte är
 önskat. Ångra:
 
 ```powershell
-ssh -t pi "sudo rm /etc/sudoers.d/021_glucose-upgrade /etc/systemd/system/glucose-upgrade.service /usr/local/sbin/glucose-upgrade; sudo systemctl daemon-reload"
+ssh -t pi "sudo rm /etc/sudoers.d/021_glucose-upgrade /etc/systemd/system/glucose-upgrade.service /etc/systemd/system/glucose-full-upgrade.service /usr/local/sbin/glucose-upgrade; sudo systemctl daemon-reload"
 ```
 
 För hand går det också:
