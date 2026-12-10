@@ -2251,10 +2251,30 @@ function piStatus(force) {
       done(stdout ? { at: Date.now(), ...parsePistatus(String(stdout)) } : { at: Date.now(), error: err ? err.message.split('\n')[0] : 'no output' }));
   }).then(r => { piBusy = null; piCache = r; return r; });
 }
+// ---------- Install updates: Pi:ns apt-uppdateringar från rutan Raspberry Pi ----------
+// Användarens önskemål 2026-12-10. Uppdateringen är en egen tjänst på Pi:n (pi/allow-upgrade.sh, körs en gång med sudo):
+// dashboarden får bara starta den, och den fortsätter även om dashboarden startas om under tiden. null = finns inte här
+// (inte Linux, eller demo). installed = skriptet har körts; running, start/end (ms), ok, rebootNeeded och loggens slut.
+const UPG = 'glucose-upgrade.service', UPLOG = '/var/log/glucose-upgrade.log';
+function upgradeState() {
+  if (DEMO || process.platform !== 'linux') return Promise.resolve(null);
+  return new Promise(done => cp.execFile('systemctl', ['show', UPG, '--timestamp=unix', '-p', 'LoadState,ActiveState,Result,ExecMainStartTimestamp,ExecMainExitTimestamp,ExecMainStatus'], { timeout: 5e3 }, (err, out) => {
+    const p = Object.fromEntries(String(out || '').split('\n').filter(Boolean).map(l => [l.slice(0, l.indexOf('=')), l.slice(l.indexOf('=') + 1)]));
+    const ms = v => { const m = String(v || '').match(/^@(\d+)/); return m ? +m[1] * 1e3 : 0; };
+    let log = ''; try { const fd = fs.openSync(UPLOG, 'r'), n = fs.fstatSync(fd).size, b = Buffer.alloc(Math.min(n, 6000)); fs.readSync(fd, b, 0, b.length, n - b.length); fs.closeSync(fd); log = b.toString('utf8').split('\n').slice(-15).join('\n').trim(); } catch {}
+    const start = ms(p.ExecMainStartTimestamp), end = ms(p.ExecMainExitTimestamp);
+    done({ installed: !err && p.LoadState === 'loaded', running: p.ActiveState === 'activating' || p.ActiveState === 'active', start, end,
+      ok: start && end >= start ? p.Result === 'success' && p.ExecMainStatus === '0' : null, rebootNeeded: fs.existsSync('/run/reboot-required'), log });
+  }));
+}
+function upgradeStart() {
+  return new Promise(done => cp.execFile('sudo', ['-n', 'systemctl', 'start', '--no-block', UPG], { timeout: 1e4 }, (err, out, errOut) =>
+    done(err ? (/password|not allowed|sudoers/i.test(String(errOut)) ? 'The Pi does not allow this yet. Run pi/allow-upgrade.sh on the Pi once (see pi/README.md).' : 'Could not start: ' + String(errOut || err.message).split('\n')[0]) : null)));
+}
 
 // Vilka metoder varje adress tar emot. Annan metod ger 405 med Allow, en okänd /api-adress 404 (förut fick båda sidan
 // index.html med 200, så ett stavfel syntes som ett JSON-fel långt senare). Anrop som gör något är POST.
-const ROUTES = { '/api/bye': 'POST', '/api/now': 'GET', '/api/llu': 'POST', '/api/export': 'GET', '/api/stats': 'GET', '/api/pi': 'GET', '/api/pi/refresh': 'POST',
+const ROUTES = { '/api/bye': 'POST', '/api/now': 'GET', '/api/llu': 'POST', '/api/export': 'GET', '/api/stats': 'GET', '/api/pi': 'GET', '/api/pi/refresh': 'POST', '/api/pi/upgrade': 'GET,POST',
   '/api/readings': 'GET', '/api/outcomes': 'GET', '/api/profile': 'GET', '/api/login': 'POST', '/api/logout': 'POST', '/api/import': 'POST', '/api/db': 'GET,PUT',
   '/api/quicklog': 'POST', '/api/dishes': 'GET', '/api/telegram': 'GET,POST', '/api/telegram/off': 'POST', '/api/telegram/code': 'POST', '/api/autostart': 'GET,POST', '/api/telegram/pi': 'POST',
   '/api/telegram/stale': 'POST', '/api/telegram/report': 'POST', '/api/weekly': 'GET', '/api/year': 'GET', '/api/curves': 'GET', '/api/month': 'GET',
@@ -2331,8 +2351,19 @@ function route(req, res, u) {
   // GET som gör något (kör pistatus, laddar AI-modellen): bara från sidan själv. Kontrollen stod förut efter /api/pi, så den
   // nåddes aldrig för just den adressen.
   if ((u.pathname === '/api/ai' || u.pathname === '/api/pi') && !fromPage(req)) return send(res, { error: 'Open this from the dashboard.' }, 403);
-  if (u.pathname === '/api/pi') { piStatus(false).then(p => send(res, { ...p, app: appHealth() })); return; }
-  if (u.pathname === '/api/pi/refresh') return body(req, res, () => piStatus(true).then(p => send(res, { ...p, app: appHealth() })));
+  if (u.pathname === '/api/pi') { Promise.all([piStatus(false), upgradeState()]).then(([p, upgrade]) => send(res, { ...p, app: appHealth(), upgrade })); return; }
+  if (u.pathname === '/api/pi/refresh') return body(req, res, () => Promise.all([piStatus(true), upgradeState()]).then(([p, upgrade]) => send(res, { ...p, app: appHealth(), upgrade })));
+  // Install updates: GET är läget (sidan frågar var femte sekund medan den pågår), POST startar
+  if (u.pathname === '/api/pi/upgrade' && req.method === 'GET') return upgradeState().then(s => send(res, s ? { upgrade: s } : { error: 'Not available here.' }, s ? 200 : 404));
+  if (u.pathname === '/api/pi/upgrade') return body(req, res, async () => {
+    const s = await upgradeState();
+    if (!s) return send(res, { error: DEMO ? 'Not available in demo mode.' : 'Only on the Raspberry Pi.' }, 400);
+    if (s.running) return send(res, { upgrade: s });
+    const err = await upgradeStart(); if (err) return send(res, { error: err }, 409);
+    piCache = null; // antalet väntande uppdateringar räknas om nästa gång
+    for (let i = 0; i < 10; i++) { const n = await upgradeState(); if (n.running || n.start > s.start) return send(res, { upgrade: n }); await sleep(300); }
+    send(res, { upgrade: await upgradeState() });
+  });
   // Högst 400 dygn per anrop (sidan ber om ett dygn i taget); förut gav from=0 hela historiken i ett svar
   if (u.pathname === '/api/readings') {
     const q = u.searchParams, to = +q.get('to') || Infinity, from = Math.max(+q.get('from') || Date.now() - Math.min(+q.get('hours') || 24, 9600) * 36e5, Math.min(to, Date.now()) - 400 * 864e5);

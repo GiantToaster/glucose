@@ -1,0 +1,63 @@
+#!/bin/bash
+# Låter dashboarden installera Pi:ns uppdateringar: knappen "Install updates" i rutan Raspberry Pi.
+# Körs en gång, från datorn:   ssh -t pi "sudo bash glucose/pi/allow-upgrade.sh"
+#
+# Uppdateringen är en egen tjänst (glucose-upgrade.service) som kör apt-get update och apt-get upgrade, med utskriften i
+# /var/log/glucose-upgrade.log. Som egen tjänst fortsätter den även om dashboarden startas om under tiden (t.ex. när
+# Node uppdateras). Användaren pi får starta just den tjänsten utan lösenord, inget annat: dashboarden kan inte välja
+# paket eller kommandon. upgrade (inte full-upgrade) tar aldrig bort paket, och ändrade inställningsfiler behålls.
+# Ta bort det igen:
+#   sudo rm /etc/sudoers.d/021_glucose-upgrade /etc/systemd/system/glucose-upgrade.service /usr/local/sbin/glucose-upgrade
+#   sudo systemctl daemon-reload
+set -euo pipefail
+[ "$(id -u)" = 0 ] || { echo "Run with sudo: sudo bash $0" >&2; exit 1; }
+
+USER_NAME="${SUDO_USER:-pi}"
+RULE=/etc/sudoers.d/021_glucose-upgrade
+SCRIPT=/usr/local/sbin/glucose-upgrade
+UNIT=/etc/systemd/system/glucose-upgrade.service
+SYSTEMCTL=$(command -v systemctl)
+
+cat > "$SCRIPT" <<'EOF'
+#!/bin/bash
+# Installerar uppdateringarna (startas av glucose-upgrade.service, från dashboardens knapp Install updates)
+set -uo pipefail
+chmod 644 /var/log/glucose-upgrade.log 2>/dev/null || true
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l APT_LISTCHANGES_FRONTEND=none
+echo "Started $(date '+%Y-%m-%d %H:%M')"
+# Väntar upp till 10 min om de automatiska uppdateringarna eller pistatus använder apt just då
+apt-get -o DPkg::Lock::Timeout=600 update || { echo "Could not fetch the list of updates."; exit 1; }
+apt-get -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -y upgrade
+rc=$?
+if [ $rc = 0 ]; then echo "Finished $(date '+%Y-%m-%d %H:%M')."; else echo "Stopped with an error (code $rc) $(date '+%Y-%m-%d %H:%M')."; fi
+[ -f /run/reboot-required ] && echo "A restart of the Pi is needed to finish."
+exit $rc
+EOF
+chmod 755 "$SCRIPT"; chown root:root "$SCRIPT"
+
+cat > "$UNIT" <<EOF
+[Unit]
+Description=Install updates (started from the glucose dashboard)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$SCRIPT
+StandardOutput=truncate:/var/log/glucose-upgrade.log
+StandardError=inherit
+Nice=10
+IOSchedulingClass=idle
+TimeoutStartSec=1h
+EOF
+"$SYSTEMCTL" daemon-reload
+
+tmp=$(mktemp)
+trap 'rm -f "$tmp"' EXIT
+printf '%s\n' \
+  "# The glucose dashboard: $USER_NAME may start the update service without a password (Install updates in the dashboard)." \
+  "$USER_NAME ALL=(root) NOPASSWD: $SYSTEMCTL start --no-block glucose-upgrade.service" > "$tmp"
+visudo -cf "$tmp" >/dev/null
+install -m 0440 -o root -g root "$tmp" "$RULE"
+visudo -c >/dev/null
+echo "Done: the dashboard can now install the Pi's updates (Raspberry Pi > Updates > Install updates)."
