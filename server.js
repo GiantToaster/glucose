@@ -2278,7 +2278,9 @@ function upgradeState() {
 // "systemctl reboot". sudo -n -l listar reglerna utan lösenord; svaret sparas en minut.
 let rebootOk = { t: 0, v: false };
 const canReboot = () => Date.now() - rebootOk.t < 6e4 ? Promise.resolve(rebootOk.v) : new Promise(done => cp.execFile('sudo', ['-n', '-l'], { timeout: 5e3 }, (err, out) => {
-  rebootOk = { t: Date.now(), v: !err && /NOPASSWD:.*\/systemctl reboot\b/.test(String(out)) }; done(rebootOk.v);
+  // Utan terminal bryter sudo raderna vid 80 tecken, så "/usr/bin/systemctl reboot" kan hamna på en egen rad:
+  // blanktecken slås ihop först. [^()]* håller sökningen inom regeln som börjar med NOPASSWD.
+  rebootOk = { t: Date.now(), v: !err && /NOPASSWD:[^()]*\/systemctl reboot\b/.test(String(out).replace(/\s+/g, ' ')) }; done(rebootOk.v);
 }));
 function upgradeStart() {
   return new Promise(done => cp.execFile('sudo', ['-n', 'systemctl', 'start', '--no-block', UPG], { timeout: 1e4 }, (err, out, errOut) =>
