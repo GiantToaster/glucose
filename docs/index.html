@@ -347,7 +347,11 @@ dialog::backdrop{background:rgba(5,8,10,.55);backdrop-filter:blur(3px)}
 #dpi{width:min(880px,calc(100vw - 24px));max-height:calc(90dvh - 24px);overflow:auto}
 @media(max-width:600px){#dpi{width:100%;max-height:92dvh}}
 .pih{display:flex;gap:6px;align-items:center}.pih button:not(.icon){padding:6px 12px;font-size:var(--fs-sm)}
-.pigrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(330px,100%),1fr));gap:12px;align-items:start}
+/* Överst de två korten man gör något med (dashboarden och Updates), lika höga. Sedan grupperna System and hardware och
+   Network, där korten flödar i kolumner (columns) och packas uppifrån: förut lämnade ett rutnät hål under korta kort. */
+.pitop{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(330px,100%),1fr));gap:12px}
+.pigrp{display:grid;gap:8px;margin-top:8px}.pigrp>h3{margin:0;font-size:var(--fs-sm);font-weight:650;color:var(--mut)}
+.picols{columns:2 300px;column-gap:12px;margin-bottom:-12px}.picols>.pis{break-inside:avoid;margin-bottom:12px}
 .pis{border:1px solid var(--bd);border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:5px;min-width:0}
 .upst{--c:var(--ok);border:1px solid color-mix(in srgb,var(--c) 45%,transparent);background:color-mix(in srgb,var(--c) 9%,var(--card));border-radius:10px;padding:10px 12px;display:grid;gap:4px;margin:2px 0 6px}
 .upst[data-l=warn]{--c:var(--sys)}.upst[data-l=crit]{--c:var(--low)}.upst[data-l=run]{--c:var(--note)}
@@ -361,10 +365,13 @@ dialog::backdrop{background:rgba(5,8,10,.55);backdrop-filter:blur(3px)}
 .pilog{font-size:var(--fs-sm);margin-top:2px}.pilog summary{cursor:pointer;color:var(--mut);width:max-content}.pilog summary:hover{color:var(--fg)}
 .pilog pre{margin:6px 0 0;max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-word;font-size:var(--fs-xs);background:var(--sub);border-radius:8px;padding:8px 10px}
 .pis .fine{margin:4px 0 0}
-.pis h3{margin:0 0 3px;font-size:var(--fs-base)}.pis.app{border-color:color-mix(in srgb,var(--ok) 35%,var(--bd))}
-.pir{display:grid;grid-template-columns:minmax(0,42%) minmax(0,1fr);gap:10px;font-size:var(--fs-sm);align-items:baseline}
+.pis h3,.pis h4{margin:0 0 3px;font-size:var(--fs-base);font-weight:650}
+.pis[data-s=warn]{border-color:color-mix(in srgb,var(--sys) 55%,var(--bd))}.pis[data-s=crit]{border-color:color-mix(in srgb,var(--low) 60%,var(--bd))}
+/* Raderna i ett kort delar kolumner (subgrid): etiketterna är så breda som den längsta (högst 46 %) och värdena linjerar */
+.pirs{display:grid;grid-template-columns:fit-content(46%) minmax(0,1fr);column-gap:14px;row-gap:5px}
+.pir{display:grid;grid-column:1/-1;grid-template-columns:subgrid;font-size:var(--fs-sm);align-items:baseline}
 .pir>span:last-child{overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
-.pir.pil{grid-template-columns:minmax(0,1fr);gap:2px}.pil ul{margin:0;padding:0;list-style:none;font:var(--fs-xs)/1.5 ui-monospace,Consolas,monospace;color:var(--mut)}.pil li{overflow-wrap:anywhere}
+.pir.pil{display:flex;flex-direction:column;gap:2px}.pil ul{margin:0;padding:0;list-style:none;font:var(--fs-xs)/1.5 ui-monospace,Consolas,monospace;color:var(--mut)}.pil li{overflow-wrap:anywhere}
 .pd{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;vertical-align:1px;background:var(--ok)}.pd[data-s=warn]{background:var(--sys)}.pd[data-s=crit]{background:var(--low)}
 .pisum{--c:var(--ok);border:1px solid color-mix(in srgb,var(--c) 45%,transparent);background:color-mix(in srgb,var(--c) 9%,var(--card));border-radius:12px;padding:10px 14px;font-size:var(--fs-base)}
 #pibody{display:grid;gap:12px}.pisum[data-l=warn]{--c:var(--sys)}.pisum li{text-wrap:pretty}.pisum[data-l=crit]{--c:var(--low)}.pisum ul{margin:6px 0 0;padding-left:18px;font-size:var(--fs-sm)}.pisum b::before{content:'';display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--c);margin-right:8px;vertical-align:1px}
@@ -2972,11 +2979,21 @@ function renderPi(p) {
   const row = r => r.list
     ? `<div class="pir pil"><span class="mut">${esc(r.k)}</span><ul>${r.list.map(x => `<li>${piV(x)}</li>`).join('')}</ul></div>`
     : `<div class="pir"><span class="mut">${esc(r.k)}</span><span>${r.s ? `<i class="pd" data-s="${r.s}" aria-hidden="true"></i>` : ''}${piV(r.v)}${r.s === 'warn' ? '<span class="sr"> (warning)</span>' : r.s === 'crit' ? '<span class="sr"> (problem)</span>' : ''}</span></div>`;
-  const card = (h, rows, cls = '') => `<section class="pis${cls}"><h3>${esc(h)}</h3>${rows.map(row).join('')}</section>`;
+  // Ett kort med en varning eller ett problem får en tonad kant; h = rubriknivå (h3 överst, h4 inom en grupp)
+  const card = (h, rows, lv = 4) => { const st = rows.some(r => r.s === 'crit') ? 'crit' : rows.some(r => r.s === 'warn') ? 'warn' : '';
+    return `<section class="pis"${st ? ` data-s="${st}"` : ''}><h${lv}>${esc(h)}</h${lv}><div class="pirs">${rows.map(row).join('')}</div></section>`; };
+  // Grupperna: avsnittet Network och de som följer det hör till gruppen Network, tills ett av systemavsnitten kommer
+  // igen. Nätverksavsnittens namn står alltså inte här; okända avsnitt hamnar i den grupp de står i hos pistatus.
+  const SYS = /^(System|Temperature|Performance|Power|Reboots|Errors)\b/, secs = p.sections || [], up = secs.find(x => x.h === 'Updates');
+  let inNet = false; const side = secs.filter(x => x !== up).map(x => (inNet = /^Network\b/.test(x.h) || inNet && !SYS.test(x.h), { x, net: inNet }));
+  const part = net => side.filter(o => o.net === net).map(o => o.x);
+  const grp = (h, xs) => xs.length ? `<section class="pigrp" aria-label="${h}"><h3>${h}</h3><div class="picols">${xs.map(x => card(x.h, x.rows)).join('')}</div></section>` : '';
+  const top = card('Glucose dashboard', app.rows, 3) + (p.missing ? card('Raspberry Pi', [{ k: 'pistatus', v: 'Not installed on this computer, so only the dashboard is shown.' }], 3)
+    : p.error ? card('Raspberry Pi', [{ k: 'pistatus', v: 'Could not run: ' + p.error, s: 'warn' }], 3) : up ? upCard(up, p.upgrade, row) : '');
   const msgs = [...crit, ...warn];
   $('pisr').textContent = (lvl === 'ok' ? 'Everything looks fine.' : [crit.length && piN(crit.length, 'problem'), warn.length && piN(warn.length, 'warning')].filter(Boolean).join(', ') + ': ' + msgs.join('; ') + '.') + ` Updated ${hhmm(p.at)}.`;
   setHTML($('pibody'), `<div class="pisum" data-l="${lvl}"><b>${lvl === 'ok' ? 'Everything looks fine' : [crit.length && piN(crit.length, 'problem'), warn.length && piN(warn.length, 'warning')].filter(Boolean).join(', ')}</b>${msgs.length ? `<ul>${msgs.map(x => `<li>${piV(x)}</li>`).join('')}</ul>` : ''}</div>
-    <div class="pigrid">${card('Glucose dashboard', app.rows, ' app')}${p.missing ? card('Raspberry Pi', [{ k: 'pistatus', v: 'Not installed on this computer, so only the dashboard is shown.' }]) : p.error ? card('Raspberry Pi', [{ k: 'pistatus', v: 'Could not run: ' + p.error, s: 'warn' }]) : (p.sections || []).map(x => x.h === 'Updates' ? upCard(x, p.upgrade, row) : card(x.h, x.rows)).join('')}</div>`);
+    <div class="pitop">${top}</div>${p.missing || p.error ? '' : grp('System and hardware', part(false)) + grp('Network', part(true))}`);
   if (p.upgrade && p.upgrade.running && !upPoll) upPoll = setTimeout(pollUp, 5e3);
 }
 // Kortet Updates (användarens önskemål 2026-12-10, omgjort samma kväll för att bli tydligare). Överst en statusruta som
@@ -3003,7 +3020,7 @@ function upCard(x, s, row) {
   ].filter(Boolean);
   if (!on) {
     const hint = s ? '<p class="mut fine">To install updates from here, run <code>pi/allow-upgrade.sh</code> on the Pi once (see pi/README.md).</p>' : '';
-    return `<section class="pis"><h3>${esc(x.h)}</h3>${hist.map(row).join('')}${hint}</section>`;
+    return `<section class="pis"><h3>${esc(x.h)}</h3><div class="pirs">${hist.map(row).join('')}</div>${hint}</section>`;
   }
   const last = s.end ? `Last install ${when(s.end)}${s.fullRun ? ' (full upgrade)' : ''}.` : '';
   const held = s.held > 0 && pending > 0, n = pending > 0 ? pending : 0;
@@ -3021,7 +3038,7 @@ function upCard(x, s, row) {
     ['pirb', s.reboot, s.running ? 'Wait until the updates are installed' : 'Restarts the Pi. The dashboard is back in about a minute.']]
     .sort((p, q) => (q[0] === st[3]) - (p[0] === st[3])).map(b => btn(...b)).join('');
   return `<section class="pis"><h3>${esc(x.h)}</h3><div class="upst" data-l="${st[0]}"><b>${esc(st[1])}</b><p id="piupst">${st[2]}</p><div class="upq" id="pifuq" hidden></div><div class="piact">${buttons}</div></div>`
-    + hist.map(row).join('')
+    + `<div class="pirs">${hist.map(row).join('')}</div>`
     + (s.log ? `<details class="pilog"${s.running ? ' open' : ''}><summary>Log of the last install</summary><pre>${esc(s.log)}</pre></details>` : '') + '</section>';
 }
 // Restart Pi: efter två tryck väntar sidan tills servern först slutat svara och sedan svarar igen (högst 5 min), och kör
