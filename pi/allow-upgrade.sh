@@ -36,12 +36,16 @@ chmod 644 /var/log/glucose-upgrade.log 2>/dev/null || true
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l APT_LISTCHANGES_FRONTEND=none
 if [ "${1:-}" = full ]; then CMD=(full-upgrade); NOTE=" (full upgrade)"; else CMD=(--with-new-pkgs upgrade); NOTE=""; fi
 echo "Started $(date '+%Y-%m-%d %H:%M')$NOTE"
+nv0=$(node --version 2>/dev/null || true)
 # Väntar upp till 10 min om de automatiska uppdateringarna eller pistatus använder apt just då
 apt-get -o DPkg::Lock::Timeout=600 update || { echo "Could not fetch the list of updates."; exit 1; }
 apt-get -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -y "${CMD[@]}"
 rc=$?
 if [ $rc = 0 ]; then echo "Finished $(date '+%Y-%m-%d %H:%M')."; else echo "Stopped with an error (code $rc) $(date '+%Y-%m-%d %H:%M')."; fi
 [ -f /run/reboot-required ] && echo "A restart of the Pi is needed to finish."
+# En ny Node används först när dashboarden startar om (apt startar inte om den själv): görs här, sist, utan att vänta
+nv1=$(node --version 2>/dev/null || true)
+if [ -n "$nv1" ] && [ "$nv0" != "$nv1" ]; then echo "Node $nv0 -> $nv1: restarting the dashboard."; systemctl restart --no-block glucose-dashboard; fi
 exit $rc
 EOF
 chmod 755 "$SCRIPT"; chown root:root "$SCRIPT"

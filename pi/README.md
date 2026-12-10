@@ -47,7 +47,8 @@ scp data/db.json data/readings.jsonl data/session.json data/telegram.json pi@ras
 cd ~/glucose && HOST=0.0.0.0 sudo -E bash pi/install.sh
 ```
 
-Skriptet installerar Node.js från Debians egna paket om det saknas (18.17 eller nyare behövs) och gör dashboarden till
+Skriptet installerar Node.js från Debians egna paket om det saknas (18.17 eller nyare behövs; byt sedan till Node 24,
+se "Node 24 i stället för Debians Node 20" nedan) och gör dashboarden till
 tjänsten `glucose-dashboard`, som startar med Pi:n och startar om sig själv om den stannar. Tjänsten räknar i
 Europe/Stockholm (`TZ_NAME`) utan att ändra hela Pi:ns tidszon, och den får läsa men inte ändra systemets filer.
 `HOST=0.0.0.0` gör den nåbar i hemnätet; utan den nås den bara på Pi:n själv. Har Pi:n fler nät (till exempel
@@ -141,6 +142,20 @@ För hand går det också:
 scp index.html server.js pi:glucose/
 ssh -t pi "sudo systemctl restart glucose-dashboard"   # -t: så att sudo kan fråga efter lösenordet
 ```
+
+### Node 24 i stället för Debians Node 20
+
+Debian 13 har bara Node 20, som inte får säkerhetsuppdateringar sedan april 2026. `pi/install-node.sh` lägger till
+NodeSource som apt-källa och byter till Node 24 LTS. Därefter håller Install updates (och `apt upgrade`) Node
+uppdaterad, och uppdateringstjänsten startar om dashboarden när Node har bytt version, så att den nya används direkt.
+Körs en gång på Pi:n:
+
+```powershell
+sudo bash ~/glucose/pi/install-node.sh
+```
+
+apt visar vad som ändras innan något installeras: Debians `nodejs` ersätts och `nodejs-doc` tas bort. Hur man går
+tillbaka står överst i skriptet.
 
 ## Lokal AI (Ollama på datorn)
 
