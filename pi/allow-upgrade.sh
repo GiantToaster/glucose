@@ -1,14 +1,16 @@
 #!/bin/bash
-# Låter dashboarden installera Pi:ns uppdateringar och starta om Pi:n: knapparna "Install updates" och "Restart the Pi"
-# i rutan Raspberry Pi. Körs en gång (igen om du körde det innan omstarten fanns), från datorn:
+# Låter dashboarden installera Pi:ns uppdateringar och starta om Pi:n: knapparna "Install updates" och "Restart Pi"
+# i rutan Raspberry Pi. Körs en gång (igen efter en ändring i det här skriptet), från datorn:
 #   ssh -t pi "sudo bash glucose/pi/allow-upgrade.sh"
 # eller på Pi:n själv:   sudo bash ~/glucose/pi/allow-upgrade.sh
 #
-# Uppdateringen är en egen tjänst (glucose-upgrade.service) som kör apt-get update och apt-get upgrade, med utskriften i
+# Uppdateringen är en egen tjänst (glucose-upgrade.service) som kör apt-get update och apt-get upgrade
+# --with-new-pkgs, med utskriften i
 # /var/log/glucose-upgrade.log. Som egen tjänst fortsätter den även om dashboarden startas om under tiden (t.ex. när
 # Node uppdateras). Användaren pi får starta just den tjänsten och starta om Pi:n (systemctl reboot) utan lösenord,
 # inget annat: dashboarden kan inte välja paket eller kommandon. upgrade (inte full-upgrade) tar aldrig bort paket, och
-# ändrade inställningsfiler behålls.
+# ändrade inställningsfiler behålls. --with-new-pkgs gör att paket som behöver nya beroenden (t.ex. en ny kernel)
+# installeras i stället för att hållas tillbaka ("kept back").
 # Ta bort det igen:
 #   sudo rm /etc/sudoers.d/021_glucose-upgrade /etc/systemd/system/glucose-upgrade.service /usr/local/sbin/glucose-upgrade
 #   sudo systemctl daemon-reload
@@ -30,7 +32,7 @@ export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l APT_LISTCHANGES_FRONTEN
 echo "Started $(date '+%Y-%m-%d %H:%M')"
 # Väntar upp till 10 min om de automatiska uppdateringarna eller pistatus använder apt just då
 apt-get -o DPkg::Lock::Timeout=600 update || { echo "Could not fetch the list of updates."; exit 1; }
-apt-get -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -y upgrade
+apt-get -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold -y --with-new-pkgs upgrade
 rc=$?
 if [ $rc = 0 ]; then echo "Finished $(date '+%Y-%m-%d %H:%M')."; else echo "Stopped with an error (code $rc) $(date '+%Y-%m-%d %H:%M')."; fi
 [ -f /run/reboot-required ] && echo "A restart of the Pi is needed to finish."
