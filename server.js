@@ -1583,7 +1583,9 @@ function mealCard(d, L, i, back) {
   if (ts.length) {
     const m = ts[0], o = out(m), cs = corrAfter(m, db.log);
     T.push('', `<b>LAST TIME</b> · ${day(m.t)}`, wentTxt(o), '', '💉 <b>Insulin</b>', `Meal: <b>${u(m.ins)}</b>`);
-    if (cs.length) T.push(`Correction: <b>${u(sum(cs))}</b> at ${cs.map(c => hm(c.t)).join(', ')}`, `Total: <b>${u((Number.isFinite(m.ins) ? m.ins : 0) + sum(cs))}</b>`);
+    // En rad per korrektion, med hur långt efter måltidens dos den togs
+    const later = c => { const n = Math.round((c.t - m.t) / 6e4); return n ? hmin(n) + ' later' : 'at the same time'; };
+    if (cs.length) T.push(...cs.map(c => `Correction: <b>${u(c.ins)}</b> at ${hm(c.t)} (${later(c)})`), `Total: <b>${u((Number.isFinite(m.ins) ? m.ins : 0) + sum(cs))}</b>`);
     T.push('', '🩸 <b>Glucose</b> (mmol/L)', `At the meal: ${o.b ? g(o.b) : 'no reading'}`);
     if (o.pk) T.push(`Highest: ${g(o.pk)}${o.pk[0] > m.t ? ' ' + aft(o.pk, m) : ''}`);
     if (o.lo && o.lo[1] < 70) T.push(`Lowest: ${g(o.lo)} ${aft(o.lo, m)}`);
