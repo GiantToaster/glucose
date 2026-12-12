@@ -298,28 +298,29 @@ function stats() {
 // cut = när en känning behandlades efter måltiden (en "Low treated"-anteckning inom 3 h), annars Infinity.
 // Toppen är måltidens egen stigning: den räknas bara fram till en känning eller en behandling. Förut räknades den över
 // hela 3 h, så sockret man tog mot en känning kunde bli "toppen" ("6.2 → 7.5" fast kurvan gick ner till 3.6 först).
-function outcome(t, cut = Infinity) {
-  const t0 = Math.floor(t / 6e4) * 6e4, o = { done: t + 3 * 36e5 <= Date.now() };
+// span = hur länge måltiden följs. Dashboarden och AI:n använder 3 h; kortet i Telegram upp till 5 h (mealSpan).
+function outcome(t, cut = Infinity, span = 3 * 36e5) {
+  const t0 = Math.floor(t / 6e4) * 6e4, o = { done: t + span <= Date.now() };
   let n = 0, pk, lo, first, end, lowAt = null;
   for (let k = t0 - 15 * 6e4; k <= t0; k += 6e4) if (R.has(k)) o.b = [k, R.get(k)];
   // Åts måltiden under en känning (ofta just för att häva den) räknas en känning först när kurvan har varit tillbaka
   // på minst 3.9; förut fick måltiden skulden för den känning den åts mot ("Very low 2.5 after 2 min").
   let rec = !(o.b && o.b[1] < 70); if (!rec) { o.sl = true; cut = Infinity; } // åt under en känning: behandlingen hör till måltiden
-  for (let k = t0 + 6e4; k <= t0 + 3 * 36e5; k += 6e4) {
+  for (let k = t0 + 6e4; k <= t0 + span; k += 6e4) {
     const v = R.get(k); if (v === undefined) continue;
     n++; first ??= [k, v];
     if (!rec && v >= 70) rec = true;
     if (rec && v < 70 && lowAt === null) lowAt = k; // en ny känning efter måltiden: stigningen är slut
     if (lowAt === null && k < cut && (!pk || v > pk[1])) pk = [k, v];
     if (rec && (!lo || v < lo[1])) lo = [k, v];
-    if (k >= t0 + 2 * 36e5) end = [k, v]; // värdet "efter 3 h": det sista från 2 h och framåt, alltså det närmast 3 h
+    if (k >= t0 + span - 36e5) end = [k, v]; // värdet "efter 3 h": det sista från 2 h och framåt, alltså det närmast 3 h
   }
   // Gick kurvan direkt ner (känning eller behandling före första värdet) är toppen värdet vid måltiden
   if (n > 3) Object.assign(o, { pk: pk || o.b || first, lo, ...(end && { end }) });
   return o;
 }
-// Första lågbehandlingen inom 3 h efter en måltid (notes = db.notes), till outcome(t, cut)
-const treatCut = (t, notes) => { let c = Infinity; for (const n of notes) if (n.kind === 'Low treated' && n.t > t && n.t <= t + 3 * 36e5 && n.t < c) c = n.t; return c; };
+// Första lågbehandlingen inom 3 h (span) efter en måltid (notes = db.notes), till outcome(t, cut)
+const treatCut = (t, notes, span = 3 * 36e5) => { let c = Infinity; for (const n of notes) if (n.kind === 'Low treated' && n.t > t && n.t <= t + span && n.t < c) c = n.t; return c; };
 // ---------- Efter en behandlad känning ("Low treated"): värdet då, lägsta inom 2 h och när det var tillbaka över 3.9 ----------
 // up = första värdet på minst 70 mg/dL efter det lägsta. Gick det aldrig under 70 finns inget "tillbaka".
 function treated(t) {
@@ -1692,9 +1693,13 @@ const keepView = L => ({ text: '🔗 <b>Which name should they all have?</b>\nTh
 // Korrektionerna efter en måltid: samma regel som corrAfter på sidan (inom 5 h, före nästa måltid, och på en av två
 // måltider som loggats samma minut).
 const CORR_MS = 5 * 36e5;
+const nextMeal = (m, log) => log.reduce((a, x) => !isCorr(x.name) && x.id !== m.id && x.t > m.t && x.t < a ? x.t : a, Infinity);
+// Hur länge kortet följer en måltid: 5 h, som korrektionerna, så att man ser vad en sen korrektion gjorde och en topp som
+// kommer sent (pizza). Kortare när nästa måltid kommer före, men aldrig under de 3 h som dashboarden använder.
+const mealSpan = (m, log) => Math.max(3 * 36e5, Math.min(CORR_MS, nextMeal(m, log) - m.t));
 function corrAfter(m, log) {
   if (isCorr(m.name) || log.some(x => !isCorr(x.name) && x.t === m.t && x.id > m.id)) return [];
-  const next = log.reduce((a, x) => !isCorr(x.name) && x.id !== m.id && x.t > m.t && x.t < a ? x.t : a, m.t + CORR_MS + 1);
+  const next = nextMeal(m, log);
   return log.filter(x => isCorr(x.name) && x.t >= m.t && x.t <= m.t + CORR_MS && x.t < next).sort((a, b) => a.t - b.t);
 }
 // Hur det gick, i ord med en färgprick som på dashboarden: rött = lågt, gult = högt, grönt = i mål
@@ -1717,20 +1722,21 @@ function mealCard(d, L, i, back) {
   const db = readDb(), k = d.name.toLowerCase(), ts = db.log.filter(m => cleanName(m.name).toLowerCase() === k).sort((a, b) => b.t - a.t);
   const num = v => Math.round(v * 10) / 10, u = v => Number.isFinite(v) ? `${num(v)} ${num(v) === 1 ? 'unit' : 'units'}` : 'no dose logged';
   const day = (t, wd) => { const n = daysAgo(t); return n === 0 ? 'Today' : n === 1 ? 'Yesterday' : new Date(t).toLocaleDateString('en-GB', { ...(wd && { weekday: 'short' }), day: 'numeric', month: 'short', ...(new Date(t).getFullYear() !== new Date().getFullYear() && { year: 'numeric' }) }).replace(',', ''); };
-  const out = m => outcome(m.t, treatCut(m.t, db.notes)), low = o => o.lo && o.lo[1] < 70, sum = cs => cs.reduce((a, c) => a + (Number.isFinite(c.ins) ? c.ins : 0), 0);
+  // mid: värdet efter 3 h, som visas också när måltiden följs längre än så (först när 3 h har gått)
+  const out = m => { const S = mealSpan(m, db.log), o = outcome(m.t, treatCut(m.t, db.notes, S), S), a = S >= 3.75 * 36e5 && outcome(m.t); return { ...o, span: S, mid: a && a.done && a.end }; }, low = o => o.lo && o.lo[1] < 70, sum = cs => cs.reduce((a, c) => a + (Number.isFinite(c.ins) ? c.ins : 0), 0);
   // Korrektionerna för sig, aldrig ihopräknade med måltidens dos: "8 units (7 + 1 correction)" lästes som att man tog
   // 8 till maten (användarens önskemål 2026-12-12)
   const corr = cs => { const c = cs.filter(x => Number.isFinite(x.ins)); return c.length ? `${u(sum(c))} (${c.length === 1 ? 'correction' : c.length + ' corrections'})` : ''; };
-  // Värdet "efter 3 h" är det sista före 3 h; är det från 2 h 45 min eller senare skrivs 3 h
-  const endT = (o, m) => o.end[0] - m.t < 2.75 * 36e5 ? o.end[0] : m.t + 3 * 36e5;
+  // Värdet "efter 5 h" är det sista före 5 h; är det från 4 h 45 min eller senare skrivs 5 h (samma för 3 h)
+  const at = (p, m, S) => p[0] - m.t < S - 15 * 6e4 ? p[0] : m.t + S, endT = (o, m) => at(o.end, m, o.span);
   // "Went high: 6.2 → 11.8 mmol/L after 1 h 40 min": värdet vid måltiden → det högsta eller lägsta och när det var, annars
-  // värdet efter 3 h
+  // det sista värdet (efter 5 h, eller när nästa måltid kom)
   const went = (o, m) => {
     const v = o.pk && o.b ? [o.b] : [], more = p => p && !v.some(x => x[0] === p[0]) && v.push(p);
     if (o.pk && above(o.pk[1]) && !(o.b && o.pk[1] <= o.b[1])) more(o.pk);
     if (low(o)) more(o.lo);
-    if (o.pk && v.length < 2) more(o.done && o.end || o.pk);
-    const aft = p => p === o.b ? '' : ' after ' + hmin(Math.max(1, Math.round(((p === o.end ? endT(o, m) : p[0]) - m.t) / 6e4)));
+    if (o.pk && v.length < 2) more(o.done && (o.end || o.mid) || o.pk);
+    const aft = p => p === o.b ? '' : ' after ' + hmin(Math.max(1, Math.round(((p === o.end ? endT(o, m) : p === o.mid ? at(p, m, 3 * 36e5) : p[0]) - m.t) / 6e4)));
     return wentTxt(o) + (v.length ? ': ' + v.map((p, j) => mmol(p[1]) + (j === v.length - 1 ? ' mmol/L' : '') + aft(p)).join(' → ') : '');
   };
   const T = [`🍽 <b>${he(d.name)}</b> · ${ts.length ? `eaten ${ts.length === 1 ? 'once' : ts.length + ' times'}` : 'saved, but not logged yet'}`];
@@ -1738,19 +1744,20 @@ function mealCard(d, L, i, back) {
     const m = ts[0], o = out(m), cs = corrAfter(m, db.log), soFar = o.done ? '' : ' so far';
     const gl = (p, w) => `🩸 ${mmol(p[1])} mmol/L${w ? ` (${w}${soFar})` : ''}`, atMeal = o.pk && (o.pk[0] <= m.t || o.b && o.pk[1] <= o.b[1]);
     // Toppen räknas bara fram till en känning (outcome). Steg det ännu högre efteråt får den inte heta "highest".
-    const top = atMeal ? o.b : o.pk, hi = top && !range(m.t + 6e4, m.t + 3 * 36e5 + 6e4).some(r => r[1] > top[1]) && 'highest';
+    const top = atMeal ? o.b : o.pk, hi = top && !range(m.t + 6e4, m.t + o.span + 6e4).some(r => r[1] > top[1]) && 'highest';
     // [minuter efter måltiden, rad]. Blodsockret läggs in först, så det står före insulinet när båda är från samma minut.
     const ev = [], add = (t, s) => ev.push([Math.max(0, Math.round((t - m.t) / 6e4)), s]);
     if (o.pk && !atMeal && !(low(o) && o.lo[0] === o.pk[0])) add(o.pk[0], gl(o.pk, hi));
     if (low(o)) add(o.lo[0], gl(o.lo, 'lowest'));
-    // Värdet efter 3 h, om inte det högsta eller lägsta redan är därifrån
-    if (o.done && o.end && ![!atMeal && o.pk, low(o) && o.lo].some(p => p && Math.abs(p[0] - o.end[0]) <= 5 * 6e4))
-      add(endT(o, m), gl(o.end));
+    // Värdet efter 3 h och det sista (5 h), om inte det högsta eller lägsta redan är därifrån
+    const free = p => p && ![!atMeal && o.pk, low(o) && o.lo].some(x => x && Math.abs(x[0] - p[0]) <= 5 * 6e4);
+    if (free(o.mid)) add(at(o.mid, m, 3 * 36e5), gl(o.mid));
+    if (o.done && free(o.end)) add(endT(o, m), gl(o.end));
     for (const c of cs) add(c.t, `💉 ${u(c.ins)} (correction)`);
     T.push('', `<b>Last time: ${day(m.t, true)}</b>`, `💉 ${u(m.ins)}`, ...(corr(cs) ? ['💉 ' + corr(cs)] : []), went(o, m), '', `<b>${hm(m.t)} · Meal</b>`, o.b ? gl(o.b, atMeal && hi) : '🩸 no reading', `💉 ${u(m.ins)}`);
-    let at = 0;
-    for (const [n, s] of ev.sort((a, b) => a[0] - b[0])) { if (n !== at) T.push('', `<b>${hmin(n)} later</b>`); T.push(s); at = n; }
-    if (!o.done) T.push('', '<i>Less than 3 hours ago, so this can still change.</i>');
+    let was = 0;
+    for (const [n, s] of ev.sort((a, b) => a[0] - b[0])) { if (n !== was) T.push('', `<b>${hmin(n)} later</b>`); T.push(s); was = n; }
+    if (!o.done) T.push('', '<i>Less than 5 hours ago, so this can still change.</i>');
   }
   const old = ts.slice(1, 1 + EARLIER), rest = ts.length - 1 - EARLIER;
   if (old.length) {
