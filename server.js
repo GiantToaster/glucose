@@ -1382,6 +1382,9 @@ function noLogText(r, tg) {
   return `I couldn't tell which day ${q(r.when)} is, so nothing was logged. Write a date like ${q('1/12')} or ${q('1 dec')}, a day like ${q('igår')} or ${q('i måndags')}, or leave it out to log it now.`;
 }
 let tg = { ...TG0 }, tgErr = '', tgAbort = null, tgPending = null;
+// Rätten vars kort visades senast ({ name, at }). Ett ensamt tal strax efter är dosen för den (användaren skrev "2,5 e" under
+// kortet för en rätt, och det loggades som en korrektion, 2026-12-12). Gäller bara nästa meddelande, i ASK_MS.
+let tgCard = null;
 // Oläsbar telegram.json: den förra versionen (telegram.json.bak) tas tillbaka. Förut började boten om från noll och
 // tappade token, kopplingen och de inlärda namnen.
 try { const r = readJsonSafe(TF, o => !!o && typeof o === 'object' && !Array.isArray(o)); if (r.o) tg = { ...TG0, ...r.o }; if (r.restored) console.error('telegram.json could not be read, so the previous version was used.'); }
@@ -1418,9 +1421,10 @@ const tgSay = (text, extra = {}) => {
 };
 // Knappar under svaret: Undo, och "Save to Meals" när rätten inte redan finns bland måltiderna
 // och en rad för att rätta ett skrivfel med ett tryck: Change dose (bara måltider) och Change time
-const buttons = (id, save, meal = true) => ({ reply_markup: { inline_keyboard: [[{ text: 'Undo', callback_data: 'u:' + id }, ...(save ? [{ text: 'Save to Meals', callback_data: 's:' + id }] : [])],
-  [...(meal ? [{ text: '✏️ Change dose', callback_data: 'v:' + id }] : []), { text: '🕒 Change time', callback_data: 'w:' + id }]] } });
-const HELP = 'Tell me what you ate and how much insulin you took, for example:\n<i>pizza 7,5 enheter</i>\n<i>gröt 4e för 20 min sen</i>\n<i>kebab 6 units at 19:30</i>\nAn earlier day: <i>tacos 6 e i måndags kl 18</i>, <i>lasagne 5 e 1/12 halv sju</i>.\n\nInsulin without food: <i>1,5 enheter ingen mat</i>.\nNotes work too: <i>promenad 45 min</i>, <i>två öl</i>.\n/undo removes the last thing you logged. The buttons under each log change the dose or the time.\n/fav puts the meals you log most as buttons under the text field.\n<b>Look up a meal</b> with / and a word, like <i>/kyckling</i>: how many units you took, how your glucose went, and a button to log it again.\n/all lists everything you\'ve logged. <b>Count as one</b> joins meals you wrote in different ways, and <b>Rename</b> changes a name.\n/week and /month send a summary of your numbers.';
+// card: dosen skrevs som ett ensamt tal under kortet för en rätt, så den kan också ha varit en korrektion
+const buttons = (id, save, meal = true, card = false) => ({ reply_markup: { inline_keyboard: [[{ text: 'Undo', callback_data: 'u:' + id }, ...(save ? [{ text: 'Save to Meals', callback_data: 's:' + id }] : [])],
+  [...(meal ? [{ text: '✏️ Change dose', callback_data: 'v:' + id }] : []), { text: '🕒 Change time', callback_data: 'w:' + id }], ...(card ? [[{ text: '💉 It was a correction', callback_data: 'f:' + id }]] : [])] } });
+const HELP = 'Tell me what you ate and how much insulin you took, for example:\n<i>pizza 7,5 enheter</i>\n<i>gröt 4e för 20 min sen</i>\n<i>kebab 6 units at 19:30</i>\nAn earlier day: <i>tacos 6 e i måndags kl 18</i>, <i>lasagne 5 e 1/12 halv sju</i>.\n\nInsulin without food: <i>1,5 enheter ingen mat</i>.\nNotes work too: <i>promenad 45 min</i>, <i>två öl</i>.\n/undo removes the last thing you logged. The buttons under each log change the dose or the time.\n/fav puts the meals you log most as buttons under the text field.\n<b>Look up a meal</b> with / and a word, like <i>/kyckling</i>: how many units you took, how your glucose went, and a button to log it again. Or just send the number of units.\n/all lists everything you\'ve logged. <b>Count as one</b> joins meals you wrote in different ways, and <b>Rename</b> changes a name.\n/week and /month send a summary of your numbers.';
 const COMMANDS = [{ command: 'fav', description: 'Buttons for the meals you log most' }, { command: 'all', description: 'Everything you have logged. Look up one: /kyckling' }, { command: 'undo', description: 'Remove the last thing you logged' }, { command: 'week', description: 'Summary of the last 7 days' }, { command: 'month', description: 'Month in review' }, { command: 'help', description: 'How to log' }];
 
 // ---------- Rapporter i Telegram: veckan och månaden i text ----------
@@ -1519,13 +1523,13 @@ async function piTick() {
 // warn: en ovanlig dos eller en möjlig dubblett. Den loggas ändå direkt (användarens val 2026-11-09: boten ska inte fråga),
 // men svaret säger det, med Undo under, så att ett skrivfel (55 i stället för 5,5) är ett tryck att ångra.
 async function tgLogged(r, id, late, warn) {
-  const e = addEntry(r, id); if (!e) return;
+  tgCard = null; const e = addEntry(r, id); if (!e) return;
   tg.last = [...tg.last, e.id].slice(-20); saveTg();
   const isMeal = e.name !== undefined, saved = isMeal && (isCorr(e.name) || readDb().meals.some(m => m.name.toLowerCase() === e.name.toLowerCase()));
   await tgSay((isMeal ? '✅ ' : '📝 ') + describe(e)
     + (warn ? `\n⚠ ${he(String(warn).replace(/ Is this a second time\?$/, ''))} Tap Undo if it was a mistake.` : '')
     + (late ? '\n<i>Read when the dashboard started, logged at the time you sent it.</i>' : '')
-    + (r.via === 'simple' ? '\n<i>(the local AI was off, so the simple reader was used)</i>' : ''), buttons(e.id, isMeal && !saved, isMeal));
+    + (r.via === 'simple' ? '\n<i>(the local AI was off, so the simple reader was used)</i>' : ''), buttons(e.id, isMeal && !saved, isMeal, r.via === 'card'));
 }
 // ---------- Favoriter och "How many units?" ----------
 // /fav lägger de sex måltider man loggat flest gånger de senaste 30 dagarna (sedan sparade måltider) som knappar under
@@ -1545,6 +1549,7 @@ function favKeyboard() {
 // "How many units?" med en knapp för dosen man sparat för rätten och en för dosen förra gången. Det är ens egna siffror,
 // inget förslag; man kan alltid skriva en annan. Knapparna gäller bara den här frågan (nonce).
 function askUnits(r) {
+  tgCard = null;
   const db = readDb(), k = String(r.name).toLowerCase(), saved = db.meals.find(x => x.name.toLowerCase() === k), last = db.log.find(x => String(x.name).toLowerCase() === k);
   const nonce = crypto.randomBytes(3).toString('hex'), opts = [], uw = v => v === 1 ? 'unit' : 'units';
   if (saved && saved.ins > 0) opts.push([saved.ins, 'saved']);
@@ -1866,6 +1871,7 @@ function wentTxt(o) {
 // back: "‹ Back" till listan man kom från, annars en knapp till övriga träffar.
 const EARLIER = 4;
 function mealCard(d, L, i, back) {
+  tgCard = { name: d.name, at: Date.now() };
   const db = readDb(), k = d.name.toLowerCase(), ts = db.log.filter(m => cleanName(m.name).toLowerCase() === k).sort((a, b) => b.t - a.t);
   const num = v => Math.round(v * 10) / 10, u = v => Number.isFinite(v) ? `${num(v)} ${num(v) === 1 ? 'unit' : 'units'}` : 'no dose logged';
   const day = (t, wd) => { const n = daysAgo(t); return n === 0 ? 'Today' : n === 1 ? 'Yesterday' : new Date(t).toLocaleDateString('en-GB', { ...(wd && { weekday: 'short' }), day: 'numeric', month: 'short', ...(new Date(t).getFullYear() !== new Date().getFullYear() && { year: 'numeric' }) }).replace(',', ''); };
@@ -1974,6 +1980,7 @@ function unmerge(id) {
 // Knapparna i listan: l = sida, p = visa rätten (mealCard), o = logga den, j = välj rätter att slå ihop, t = välj/avmarkera, n = vidare till
 // namnet, k = behåll det namnet, c = avbryt
 async function tgListTap(q, act, arg, answer) {
+  tgCard = null; // kortet på skärmen byts mot något annat (mealCard sätter det igen)
   const [lid, x] = arg.split(':'), L = tgLists.get(lid), msg = { chat_id: tg.chat, message_id: q.message.message_id };
   const show = v => tgApi('editMessageText', { ...msg, parse_mode: 'HTML', text: v.text, reply_markup: v.reply_markup }).catch(() => {});
   if (!L) return answer('That list has expired. Send /all again.');
@@ -2118,6 +2125,12 @@ async function tgHandle(u) {
       if (s) await tgApi('editMessageReplyMarkup', { chat_id: tg.chat, message_id: q.message.message_id, ...buttons(id, false) }).catch(() => {});
       return;
     }
+    if (act === 'f') { // "It was a correction": måltiden från ett kort blir en korrektion, med samma dos och tid
+      const e = findEntry(id); if (!e || e.name === undefined) return answer('That is no longer in the log.');
+      if (isCorr(e.name)) return answer('Already a correction');
+      const r = editEntry(id, { name: CORR }); await answer('Changed');
+      return tgApi('editMessageText', { chat_id: tg.chat, message_id: q.message.message_id, parse_mode: 'HTML', text: `✅ ${describe(r.e)}\n<i>Changed from ${he(r.old.name)}.</i>`, ...buttons(id, false) }).catch(() => {});
+    }
     if ('vwmb'.includes(act || '-')) return tgEditTap(act, id, answer);
     const ok = act === 'u' && removeEntry(id);
     await answer(ok ? 'Removed' : 'Already removed');
@@ -2143,6 +2156,7 @@ async function tgHandle(u) {
     return;
   }
   if (!text) return tgSay('I can only read text. Use the microphone on your keyboard to dictate.');
+  const card = tgCard && Date.now() - tgCard.at < ASK_MS ? tgCard : null; tgCard = null;
   // Namnbyte och Change dose/time: nästa meddelande är svaret (i 30 min). Ett kommando avbryter det, /cancel säger det.
   if (tgPending && (tgPending.rename || tgPending.edit)) {
     const p = tgPending;
@@ -2178,6 +2192,12 @@ async function tgHandle(u) {
   // Allt annat som börjar med / är en sökning: "/kyckling", "/chopchop ris", och bara "/" visar allt. Kortare än
   // "/all kyckling". ("/kyckling@minbot" från en grupp eller menyn: botens namn tas bort.)
   if (text.startsWith('/')) return tgMeals(text.slice(1).replace(/^(\S*?)@\w+/, '$1').trim().slice(0, 100));
+  // Ett ensamt tal ("2,5 e") när kortet för en rätt är det senaste på skärmen: dosen för den rätten. Är en fråga nyare än
+  // kortet är talet svaret på den. "Korr 2" och "2 e ingen mat" är inga ensamma tal och blir en korrektion som vanligt.
+  if (card && !(tgPending && tgPending.at >= card.at)) {
+    const n = unitsReply(text), d = n !== null && dishes(readDb()).find(x => x.name.toLowerCase() === card.name.toLowerCase());
+    if (d) return tgMeal({ type: 'meal', name: d.name, ins: n, t: m.date * 1000, via: 'card' }, 'tg' + u.update_id, Date.now() - m.date * 1000 > 10 * 6e4);
+  }
   // Svar på "How many units?", på en dos som behövde bekräftas eller på "Same as …?" (med text i 30 min, knapparna längre)
   if (tgPending && Date.now() - tgPending.at < ASK_MS) {
     if (tgPending.same) {
