@@ -496,7 +496,7 @@ html.locked main>:not(#authf),html.locked .tabbar,html.locked aside,html.locked 
 <section class="card" aria-labelledby="acth">
   <h2 class="sr" id="acth">Activity</h2>
   <div class="ahead"><label class="lqw"><span class="lab">Filter</span><input id="lq" type="search" aria-keyshortcuts="F" title="Filter (F)" placeholder="e.g. pizza or low" autocomplete="off"></label><span class="mut" id="ins24"></span></div>
-  <p class="mut fine legend">Meals and doses are followed for 3 hours: the peak, and a low if there was one.</p>
+  <p class="mut fine legend">Meals and doses are followed for 5 hours, or until the next meal: the peak, and a low if there was one.</p>
   <div id="log"></div>
 </section>
 </div>
@@ -934,12 +934,12 @@ function paintNow() {
 async function refreshOnce() {
   let n, s, r, o, u, inc;
   try {
-    // Varje minut hämtas bara det som kan ha ändrats: utfall för måltider de senaste 4 h (äldre ändras inte) och
+    // Varje minut hämtas bara det som kan ha ändrats: utfall för måltider de senaste 6 h (äldre ändras inte) och
     // db.json bara när versionsnumret i /api/now har ändrats. Förut hämtades allt, ~300 kB per minut med 2 års logg.
     // Senaste-timmarna-vyn: bara punkterna efter den senaste vi redan har (~30 kB mindre per minut), äldre än 24 h släpps
     const lastT = day === null && rd.length ? rd[rd.length - 1][0] : 0; inc = lastT > Date.now() - 24 * 36e5;
     u = inc ? '/api/readings?from=' + (lastT + 1) : rdUrl();
-    const w = until(20e3); [n, s, r, o] = await Promise.all([api('/api/now?c=' + PAGE, w), api('/api/stats', w), api(u, w), api('/api/outcomes?since=' + (Date.now() - 4 * 36e5), w)]);
+    const w = until(20e3); [n, s, r, o] = await Promise.all([api('/api/now?c=' + PAGE, w), api('/api/stats', w), api(u, w), api('/api/outcomes?since=' + (Date.now() - 6 * 36e5), w)]);
   } catch (e) { if (e.auth) return; console.error('refresh:', e); setStatus(e.server || 'No contact with the dashboard server. Trying again every minute.', false); $('status').title = ''; if (lastNow) paintNow(); return; }
   // Ett fel när sidan ritas är inget avbrott i kontakten: det skrivs ut i konsolen och sägs som det är
   try {
@@ -947,14 +947,15 @@ async function refreshOnce() {
     else if (!inc && u === rdUrl()) rd = r; // annars har man bläddrat till en annan dag medan anropet pågick
     out = { ...out, ...o }; st = s;
     // Ändrat från en annan enhet eller Telegram: ta in den nya versionen (men inte mitt i en egen sparning)
+    let all = false; // loggen ändrades: en ny måltid kan korta tiden som den förra följs, så alla utfall hämtas om
     if (!saving && n.rev !== undefined && (!base || n.rev !== base.rev)) {
       const sdb = await api('/api/db', until(30e3)).catch(e => { console.error('db:', e); return base || {}; });
       if (!saving && (!base || sdb.rev > base.rev)) {
-        base = normDb(sdb); db = clone(base); setTarget(db.settings); renderMeals(); if (editId === null) renderLib(); if (!$('dset').open) { renderInsulin(); renderTarget(); }
+        all = true; base = normDb(sdb); db = clone(base); setTarget(db.settings); renderMeals(); if (editId === null) renderLib(); if (!$('dset').open) { renderInsulin(); renderTarget(); }
       }
     }
     // Saknas utfall (första laddningen, eller en måltid loggad i efterhand) hämtas alla en gång; servern svarar för varje måltid
-    if (db.log.some(m => !out[m.id]) || db.notes.some(x => x.kind === LOWT && !out[x.id])) out = { ...out, ...await api('/api/outcomes', until(30e3)).catch(e => (console.error('outcomes:', e), {})) };
+    if (all || db.log.some(m => !out[m.id]) || db.notes.some(x => x.kind === LOWT && !out[x.id])) out = { ...out, ...await api('/api/outcomes', until(30e3)).catch(e => (console.error('outcomes:', e), {})) };
     lastNow = n.last || null; snr = n.sensor || null; renderSens();
     const txt = { ok: 'Live', demo: 'Demo mode', starting: 'Connecting…', login: 'Not logged in' }[n.status];
     // Fel från LibreLinkUp: en begriplig mening i fältet; tekniska detaljer (HTTP-koder, adresser) bara som verktygstips
@@ -1254,10 +1255,10 @@ function renderLog() {
     const ltRes = !lt || !lt.b ? '' : `<span class="oc"><span style="color:${col(mm(lt.b[1]))}">${f1(mm(lt.b[1]))}</span></span> `
       + `<span class="ocn">${up ? `when treated, back above 3.9 after ${dur(up[0] - n.t)}` : lt.lo && lt.lo[1] >= 70 ? 'when treated, stayed above 3.9' : lt.done ? 'not back above 3.9 within 3 h' : 'when treated, waiting to be back above 3.9'}</span>`;
     if (n) return `<div class="li" data-row="${esc(n.id)}">${tm(n.t, n.dur)}<div><button class="lk" data-open="${esc(n.id)}" aria-expanded="${isOpen(n.id)}"><span class="chev" aria-hidden="true"></span><span class="sr">${esc(kindLabel(n.kind))}: </span><b>${esc(n.text || kindLabel(n.kind))}</b><span class="sr">, ${dshort(n.t)} ${hhmm(n.t)}</span></button></div><div class="ins" aria-hidden="true">${n.text ? `<b class="k${n.kind === LOWT ? ' kl' : ''}">${esc(kindLabel(n.kind))}</b>` : ''}</div><div class="res">${ltRes}</div><div class="acts"></div></div>${slot(n.id)}`;
-    // Utfallet: start → topp, och en känning inom 3 h när det blev en. Förut syntes bara toppen, så en måltid som
+    // Utfallet: start → topp, och en känning när det blev en. Förut syntes bara toppen, så en måltid som
     // slutade på 2.7 såg ut som en av de bästa. "→" läses som "to" av skärmläsare, inte "rightwards arrow".
     // Correction (insulin utan mat): start → lägsta, eftersom det är sänkningen som spelar roll, inte en topp.
-    // Pågående (de 3 timmar som mäts): "so far" i etiketten
+    // Pågående (måltiden följs fortfarande): "so far" i etiketten
     const { b, pk, lo, done } = out[m.id] || {}, low = lo && lo[1] < 70, live = out[m.id] && !done, cor = isCorr(m.name);
     // Bara siffrorna med en pil (start → topp, eller → lägsta för en Correction) och en kort grå etikett. Förut var det en
     // mening med små bokstäver ("start 6.7 → peak 11.6 (+4.9)") som såg olika ut på varje rad och var svår att skumma.
@@ -1279,7 +1280,7 @@ function renderLog() {
   placeDet();
 }
 
-// Tidigare tillfällen med en måltid, nyast först. Bara de som började i målområdet och har 3 h mätvärden efteråt,
+// Tidigare tillfällen med en måltid, nyast först. Bara de som började i målområdet och är färdigföljda (follow i server.js),
 // så att en hög start inte skylls på dosen. Samma målområde som statistiken i server.js.
 let cmpPer = 90, cmpAll = false; // cmpAll: visa även måltider som bara räknats en gång
 try { if (localStorage.getItem('cmpPer') === 'all') cmpPer = 0; } catch {}
@@ -1356,12 +1357,12 @@ function ghostHTML(m) {
   if (!me || !others.length || me.pts.length < 2) return `<div class="ghost">${head}<div class="ghc mut fine">${need.length ? 'Drawing the curves…' : 'Not enough readings after this meal to draw the curves.'}</div></div>`;
   const z = chartScale(), w = Math.round(Math.min(760, Math.max(280, mdetEl.clientWidth || 600))), h = Math.round(190 * z), l = 30 * z, r = 12 * z, T = 10 * z, B = 20 * z;
   const vals = [me, ...others.map(x => curv[x.id])].flatMap(c => c.pts.map(p => mm(p[1])));
-  const ym = yTop(Math.max(...vals)), X = t => l + Math.max(0, Math.min(180, t)) / 180 * (w - l - r), Y = v => T + (1 - (Math.min(Math.max(v, YMIN), ym) - YMIN) / (ym - YMIN)) * (h - T - B);
+  const ym = yTop(Math.max(...vals)), X = t => l + Math.max(0, Math.min(300, t)) / 300 * (w - l - r), Y = v => T + (1 - (Math.min(Math.max(v, YMIN), ym) - YMIN) / (ym - YMIN)) * (h - T - B);
   // En linje genom punkterna, med ett avbrott där det saknas värden i mer än 20 min (äldre värden kommer var 15:e minut)
-  const path = ps => { let d = '', pt = null; for (const [t, v] of ps) { if (t < -4 || t > 181) continue; d += (pt === null || t - pt > 20 ? 'M' : 'L') + X(t).toFixed(1) + ',' + Y(mm(v)).toFixed(1); pt = t; } return d; };
+  const path = ps => { let d = '', pt = null; for (const [t, v] of ps) { if (t < -4 || t > 301) continue; d += (pt === null || t - pt > 20 ? 'M' : 'L') + X(t).toFixed(1) + ',' + Y(mm(v)).toFixed(1); pt = t; } return d; };
   let sv = `<rect x="${l}" y="${Y(THI).toFixed(1)}" width="${(w - l - r).toFixed(1)}" height="${(Y(TLO) - Y(THI)).toFixed(1)}" style="fill:color-mix(in srgb,var(--ok) 9%,transparent)"/>`;
   for (const v of [TLO, THI]) sv += `<text x="${l - 5 * z}" y="${(Y(v) + 4 * z).toFixed(1)}" text-anchor="end" style="fill:var(--ok);font-weight:600">${v}</text>`;
-  for (const t of [0, 60, 120, 180]) sv += `<line x1="${X(t)}" x2="${X(t)}" y1="${T}" y2="${h - B}" stroke="var(--bd)"${t ? ' stroke-dasharray="2 4"' : ''}/><text x="${X(t)}" y="${h - 5 * z}" text-anchor="${t ? t === 180 ? 'end' : 'middle' : 'start'}">${t ? t / 60 + ' h' : 'Meal'}</text>`;
+  for (const t of [0, 60, 120, 180, 240, 300]) sv += `<line x1="${X(t)}" x2="${X(t)}" y1="${T}" y2="${h - B}" stroke="var(--bd)"${t ? ' stroke-dasharray="2 4"' : ''}/><text x="${X(t)}" y="${h - 5 * z}" text-anchor="${t ? t === 300 ? 'end' : 'middle' : 'start'}">${t ? t / 60 + ' h' : 'Meal'}</text>`;
   // Raden i tabellen under markeras medan man pekar på kurvan (data-g). Den här gångens bredare, osynliga linje ligger underst,
   // så att de grå linjerna går att peka på även där de korsar den.
   sv += `<g class="ghme" data-g="${esc(m.id)}"><path d="${path(me.pts)}" fill="none" stroke="transparent" stroke-width="${10 * z}"/></g>`;
@@ -1373,13 +1374,13 @@ function ghostHTML(m) {
   let med = '';
   if (others.length >= 3) {
     const at = (ps, t) => { let b = null; for (const p of ps) if (Math.abs(p[0] - t) <= 8 && (!b || Math.abs(p[0] - t) < Math.abs(b[0] - t))) b = p; return b && b[1]; }, mp = [];
-    for (let t = 0; t <= 180; t += 6) { const vs = others.map(x => at(curv[x.id].pts, t)).filter(v => v != null).sort((a, b) => a - b); if (vs.length >= 3) mp.push([t, vs.length % 2 ? vs[vs.length >> 1] : (vs[vs.length / 2 - 1] + vs[vs.length / 2]) / 2]); }
+    for (let t = 0; t <= 300; t += 6) { const vs = others.map(x => at(curv[x.id].pts, t)).filter(v => v != null).sort((a, b) => a - b); if (vs.length >= 3) mp.push([t, vs.length % 2 ? vs[vs.length >> 1] : (vs[vs.length / 2 - 1] + vs[vs.length / 2]) / 2]); }
     if (mp.length > 3) { med = path(mp); sv += `<path d="${med}" pointer-events="none" fill="none" stroke="var(--fg)" stroke-width="1.6" stroke-dasharray="5 4" opacity=".7"/>`; }
   }
   const mine = me.pts.filter(p => p[0] >= -4), e = mine[mine.length - 1];
   sv += `<path class="ghmv" d="${path(mine)}" pointer-events="none" fill="none" stroke="var(--fg)" stroke-width="${2.6 * z}" stroke-linecap="round" stroke-linejoin="round"/>`;
   if (e && e[0] >= 0) sv += `<circle cx="${X(e[0]).toFixed(1)}" cy="${Y(mm(e[1])).toFixed(1)}" r="${4.5 * z}" style="fill:${col(mm(e[1]))}" stroke="var(--card)" stroke-width="2"/>`;
-  const live = !out[m.id].done, say = `Glucose for 3 hours after ${m.name}: this time${live ? ' so far' : ''} and ${others.length} earlier ${others.length === 1 ? 'time' : 'times'}. The same numbers are in the table below.`;
+  const live = !out[m.id].done, say = `Glucose for up to 5 hours after ${m.name}, or until the next meal: this time${live ? ' so far' : ''} and ${others.length} earlier ${others.length === 1 ? 'time' : 'times'}. The same numbers are in the table below.`;
   return `<div class="ghost">${head}<div class="ghc"><svg viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" role="img" aria-label="${esc(say)}">${sv}</svg></div>`
     + `<div class="ghlg" aria-hidden="true"><span><i class="l1"></i>This time${live ? ' (so far)' : ''}</span><span><i class="l2"></i>Earlier times (${others.length})</span>${med ? '<span><i class="l3"></i>Typical</span>' : ''}<span>${coarse() ? 'The times are in the table below' : 'Point at a grey line to see when'}</span></div></div>`;
 }
@@ -1428,7 +1429,7 @@ function pastTimes(m) {
   const rows = hs.map(x => { const o = out[x.id], me = x.id === m.id;
     // Tiden är en knapp (tangentbord, skärmläsare); med musen räcker ett klick var som helst på raden (showTime)
     return `<tr data-gr="${esc(x.id)}"${me ? ' class="cur"' : ''}><td><button type="button" class="lk">${dshort(x.t)} ${hhmm(x.t)}<span class="sr">, show that day in the chart</span></button>${me ? ` <span class="mut">${o.done ? 'this one' : 'so far'}</span>` : ''}</td><td>${Number.isFinite(x.ins) ? Math.round(x.ins * 10) / 10 : '–'}</td>${corrTd(x)}<td>${Number.isFinite(x.ins) ? insTotal(x) : '–'}</td>${v(o.b)}${v(o.pk)}${v(o.lo)}</tr>`; }).join('');
-  return `<div class="dhist"><h4>Times with ${esc(m.name)}</h4><div class="dhw"><table><caption class="sr">Times with ${esc(m.name)}, this one marked: units taken, correction units within 5 hours after and before the next meal, the total of both, glucose at the start, the peak and the lowest within 3 hours</caption><thead><tr><th>When</th><th>Units</th><th><abbr title="Correction doses within 5 hours after, before the next meal">Corr.</abbr></th><th>Total</th><th>Start</th><th>Peak</th><th>Lowest</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
+  return `<div class="dhist"><h4>Times with ${esc(m.name)}</h4><div class="dhw"><table><caption class="sr">Times with ${esc(m.name)}, this one marked: units taken, correction units within 5 hours after and before the next meal, the total of both, glucose at the start, the peak and the lowest within the same time</caption><thead><tr><th>When</th><th>Units</th><th><abbr title="Correction doses within 5 hours after, before the next meal">Corr.</abbr></th><th>Total</th><th>Start</th><th>Peak</th><th>Lowest</th></tr></thead><tbody>${rows}</tbody></table></div></div>`;
 }
 // Raden under en måltid i Compared: en cell över hela bredden med listan i en .fold (on = redan utfälld)
 const cmpRow = (n, on) => `<tr role="row" class="cmpd"><td role="cell" colspan="6">${foldHtml(occList(n), on)}</td></tr>`;
@@ -1461,7 +1462,7 @@ function renderCmp() {
       + (cmpOpen.has(k) ? cmpRow(n, true) : ''); }).join('') + rest.map(restRow).join('') + '</tbody></table>'
     + `<div class="yrlg cmplg" aria-hidden="true"><span><i class="lo"></i>Went low</span><span><i style="background:var(--ok)"></i>Stayed in range</span><span><i style="background:var(--high-fill)"></i>Went high</span></div>`
     + (nOnce && many.length ? `<button class="lk cmpall" id="cmpall" aria-expanded="${cmpAll}">${cmpAll ? 'Hide' : 'Show'} ${nOnce} ${nOnce === 1 ? 'meal' : 'meals'} counted only once</button>` : '')
-    : `<div class="empty">${cmpPer && db.log.some(m => !isCorr(m.name) && !inPer(m.t)) ? `No meals in the last ${cmpPer} days with 3 hours of readings after. Choose <b>All time</b> to see older ones.` : 'Meals show up here once they have 3 hours of readings after them.'}</div>`);
+    : `<div class="empty">${cmpPer && db.log.some(m => !isCorr(m.name) && !inPer(m.t)) ? `No meals in the last ${cmpPer} days that have been followed to the end. Choose <b>All time</b> to see older ones.` : 'Meals show up here once they have been followed for 5 hours, or until the next meal.'}</div>`);
 }
 // Kolumnerna i Meals compared och vad de sorteras på. "How it went" är en tredelad stapel (gick lågt, höll sig i mål, gick
 // högt; 2026-11-17, förut två kolumner "Above 10" och "Below 3.9" med "10 of 12") och sorteras på andelen som höll sig i mål.
@@ -1477,7 +1478,7 @@ function setCmpSort(k, dir) {
   cmpSort = { k, dir }; try { localStorage.setItem('cmpSort', JSON.stringify(cmpSort)); } catch {}
   renderCmp();
 }
-// Varje gång en måltid loggats, nyast först: när, enheter, startvärdet → värdet efter 3 h, och hur det gick (gick högt,
+// Varje gång en måltid loggats, nyast först: när, enheter, startvärdet → det sista värdet, och hur det gick (gick högt,
 // gick lågt eller höll sig i mål). Förut visades start → topp, som såg konstigt ut bredvid en känning. Även de som inte räknas
 // i snitten (började utanför målområdet, eller följs fortfarande), nedtonade och med orsaken, så att "Times" går att förstå.
 // Utfällda måltider (namnet med små bokstäver): varje tillfälle visas under raden i Compared (cmpOpen) och under den sparade
@@ -1508,12 +1509,12 @@ function occList(n) {
     const sl = b && b[1] < 70; // åt under en känning: det står först i resultatet, aldrig "In range"
     const why = !inPer(m.t) ? `Older than ${cmpPer} days` : !b ? 'No reading at the meal' : !o.done ? 'Still being followed' : !pk ? 'Too few readings after' : sl ? 'Not' : tHi(b[1]) ? 'Started above ' + THI : tLo(b[1]) ? 'Started below ' + TLO : '';
     // Startvärdet och sedan det som hände: högt (måltidens egen topp över målområdet) och/eller lågt (under 3.9), med hur lång
-    // tid det tog. Höll det sig i mål: värdet efter 3 h (saknas värden precis där står när, t.ex. "after 2 h 30 min").
+    // tid det tog. Höll det sig i mål: värdet när tiden gått, oftast efter 5 h (saknas värden precis där står när, t.ex. "after 2 h 30 min").
     const high = pk && tHi(pk[1]), end = o.end, after = t => 'after ' + dur(t - m.t), steps = [], res = [];
     if (sl) res.push('<span class="lowv">Started low</span>');
     if (high) { steps.push(pk); res.push(`<span class="hiv">High ${after(pk[0])}</span>`); }
     if (low) { steps.push(lo); res.push(`<span class="lowv">${lowWord(lo[1])} ${after(lo[0])}</span>`); }
-    if (!high && !low && end && o.done) { const at = end[0] - m.t < 2.75 * 36e5 ? after(end[0]) : 'after 3 h'; steps.push(end); res.push(sl ? `<span class="okv">in range</span> <span class="mut">${at}</span>` : `<span class="okv">In range</span> <span class="mut">· ${at}</span>`); }
+    if (!high && !low && end && o.done) { const at = end[0] - m.t < o.span - 15 * 6e4 ? after(end[0]) : 'after ' + dur(o.span); steps.push(end); res.push(sl ? `<span class="okv">in range</span> <span class="mut">${at}</span>` : `<span class="okv">In range</span> <span class="mut">· ${at}</span>`); }
     return `<div class="occr${counted ? '' : ' nc'}${low ? ' lw' : ''}" role="row"><span role="cell" class="occw">${esc(dshort(m.t))} ${hhmm(m.t)}</span><span role="cell">${units(m.ins)}${cs.length ? `<span class="occc" title="${esc(cs.map(c => `${units(c.ins)} at ${hhmm(c.t)}`).join(', '))}">+ ${corrSum(cs)} correction</span>` : ''}</span>`
       + `<span role="cell">${b ? [b, ...steps].map(v).join(` ${ARR} `) : '–'}</span>`
       + `<span role="cell">${res.join('<span class="mut">, then </span>')}${why ? `<span class="ncw">${why === 'Not' ? 'Not in the averages' : why + ', not in the averages'}</span>` : ''}</span></div>`;
@@ -1766,7 +1767,7 @@ function showDet() {
   if (!m && !nt) { selId = null; setHTML(el, ''); if (detFrom) { detFrom = null; detOn = false; renderLog(); } return; }
   // Rubriken kan få fokus (tabindex -1), så att den som öppnar detaljvyn från listan hamnar där den visas
   const head = (title, x) => `<div class="dh"><div><h3 id="dtitle" tabindex="-1">${esc(title)}</h3><span class="mut">${dshort(x.t)} ${spanTxt(x)}</span></div><button class="icon" id="dclose" aria-label="Close details">✕</button></div>`;
-  const { b, pk, lo, done } = m && out[m.id] || {}, live = !done;
+  const { b, pk, lo, done, span } = m && out[m.id] || {}, live = !done;
   // Rutan "Lowest" bara när det lägsta säger något (en känning, eller klart under starten en stund efter)
   const showLo = !!(m && lo && (lo[1] < 70 || ((!b || lo[1] <= b[1] - 5) && lo[0] - m.t >= 10 * 6e4)));
   // u: enheten direkt efter värdet, mindre ("2.5 units"); sub: raden under, utelämnas när den är tom
@@ -1775,8 +1776,8 @@ function showDet() {
     tile('Insulin taken', esc(m.ins), '', '', m.ins === 1 ? 'unit' : 'units'),
     corrTile(m, tile), avgTile(m, tile),
     tile(isCorr(m.name) ? 'Glucose when taken' : 'Glucose at meal', b ? f1(mm(b[1])) : '–', b ? 'mmol/L' : 'no reading', b && col(mm(b[1]))),
-    pk ? tile(live ? 'Peak so far' : 'Peak within 3 h', f1(mm(pk[1])), 'after ' + dur(pk[0] - m.t) + (b ? ` · ${sg(mm(pk[1] - b[1]))}` : ''), col(mm(pk[1]))) : tile('Peak', '–', 'not enough data yet'),
-    showLo ? tile(live ? 'Lowest so far' : 'Lowest within 3 h', f1(mm(lo[1])), (lo[1] < 70 ? lowWord(lo[1]) + ', ' : '') + 'after ' + dur(lo[0] - m.t), col(mm(lo[1]))) : ''].filter(Boolean);
+    pk ? tile(live ? 'Peak so far' : 'Peak within ' + dur(span), f1(mm(pk[1])), 'after ' + dur(pk[0] - m.t) + (b ? ` · ${sg(mm(pk[1] - b[1]))}` : ''), col(mm(pk[1]))) : tile('Peak', '–', 'not enough data yet'),
+    showLo ? tile(live ? 'Lowest so far' : 'Lowest within ' + dur(span), f1(mm(lo[1])), (lo[1] < 70 ? lowWord(lo[1]) + ', ' : '') + 'after ' + dur(lo[0] - m.t), col(mm(lo[1]))) : ''].filter(Boolean);
   // Behandlad känning: hur det gick efteråt (värdet då, lägsta, när det var tillbaka över 3.9). Historik, inga råd.
   const lt = nt && nt.kind === LOWT ? out[nt.id] || {} : null;
   const ltTiles = lt ? `<div class="tiles t3">${lt.b ? tile('When treated', f1(mm(lt.b[1])), 'mmol/L', col(mm(lt.b[1]))) : tile('When treated', '–', 'no reading')}`
@@ -2605,13 +2606,13 @@ $('askf').onsubmit = e => { e.preventDefault(); if (asking) asking.abort(); else
 $('sugg').onclick = e => { const b = e.target.closest('button'); if (b) ask(b.dataset.q); };
 $('askq').onfocus = () => api('/api/ai/warm', { method: 'POST', body: '{}' }).catch(() => {}); // ladda modellen medan frågan skrivs
 // Är AI:n inte igång går förslagsknapparna inte att trycka på (förut gav de bara ett felmeddelande i chatten)
-// Samma för frågefältet: allt som behöver AI:n är avstängt tillsammans, med en knapp för att kolla igen (servern försöker
-// då starta den lokala AI:n). Loggning med egna ord fungerar ändå, med den enkla tolkaren.
+// Frågefältet fungerar ändå: frågor om doser, måltider och dagar räknas ut ur loggen av servern, utan AI. Knappen kollar
+// igen (servern försöker då starta den lokala AI:n).
 const aiStatus = () => { $('aist').textContent = 'Checking the local AI…'; $('aist').className = 'mut'; return api('/api/ai').then(s => {
   // Avstängd AI är ett vanligt läge (t.ex. på en Raspberry Pi), inget fel: lugn grå text, och vad som fungerar ändå
   $('aist').innerHTML = s.ok ? 'Local AI: ' + esc(s.model) : `${esc(s.error)} <button id="aichk">Check again</button>`; $('aist').className = 'mut';
-  $('sugg').querySelectorAll('button').forEach(b => b.disabled = !s.ok); $('askq').disabled = $('askb').disabled = !s.ok && !asking; $('sugg').hidden = $('askf').hidden = $('chat').hidden = !s.ok;
-  $('askq').placeholder = s.ok ? 'Ask anything about your readings, meals and notes' : 'Available when the local AI is running';
+  $('sugg').querySelectorAll('button').forEach(b => b.disabled = !s.ok); $('sugg').hidden = !s.ok;
+  $('askq').placeholder = s.ok ? 'Ask anything about your readings, meals and notes' : 'e.g. how much insulin yesterday?';
   if ($('aichk')) $('aichk').onclick = () => aiStatus().then(() => { if ($('aichk')) $('aichk').focus(); else $('askq').focus(); });
 }).catch(e => { console.error('ai:', e); $('aist').textContent = ''; }); };
 
@@ -2631,6 +2632,7 @@ $('ql').onsubmit = async e => {
 function qlResult(r, kb) {
   if (r.error) { $('qlerr').innerHTML = `${esc(r.error)} <button type="button" id="qlnote">Save it as a note</button>`; $('qlerr').hidden = false; $('qlt').setAttribute('aria-invalid', 'true'); $('qlt').focus(); return; }
   if (r.same) return sameShow(r.same); // texten står kvar i fältet tills man valt
+  if (r.confirm) return confShow(r.confirm);
   $('qlt').value = '';
   // Tiden som texten sa ("igår kl 12", "i förrgår") följer med till dialogen, med datumfältet synligt. Förut fylldes bara
   // klockslaget i, och måltiden sparades på dagens datum.
@@ -2671,11 +2673,20 @@ function sameShow(s) {
     + `<button type="button" data-p="n">${one ? 'New meal' : 'New: ' + esc(s.fresh)}</button>`;
   $('qlsame').hidden = false; $('qlsameb').querySelector('button').focus();
 }
+// En ny rätt, eller en text som inte säkert är förstådd ("ska ta 4 enheter till pizza"): inget är loggat än, ett tryck
+// loggar det som står i frågan. "Don't log" går tillbaka till texten, som står kvar.
+function confShow(c) {
+  sameQ = c; const what = c.name !== undefined ? `<b>${esc(c.name)}</b>, ${esc(units(c.ins))}` : `<b>${esc(kindLabel(c.kind))}</b>${c.text ? ': ' + esc(c.text) : ''}`;
+  $('qlsameq').innerHTML = `${c.why === 'new' ? 'A new meal. Is this right?' : c.why === 'doubt' ? 'This reads like something that has not happened, or should not be logged. Log it anyway?' : 'Is this what you mean?'} ${what}, ${whenSpan(c.t, c.dur)}.`;
+  $('qlsameb').innerHTML = '<button type="button" data-p="y">Log it</button><button type="button" data-p="x">Don’t log</button>';
+  $('qlsame').hidden = false; $('qlsameb').querySelector('button').focus();
+}
 $('qlsameb').onclick = async e => {
   const b = e.target.closest('button[data-p]'); if (!b || !sameQ) return;
+  if (b.dataset.p === 'x') { sameHide(); $('qlt').focus(); return; }
   const q = sameQ, kb = kbFocus(), bs = $('qlsameb').querySelectorAll('button'); bs.forEach(x => x.disabled = true);
   try {
-    const r = await api('/api/quicklog', { method: 'POST', body: JSON.stringify({ same: q.id, pick: b.dataset.p === 'n' ? 'n' : +b.dataset.p }) });
+    const r = await api('/api/quicklog', { method: 'POST', body: JSON.stringify({ same: q.id, pick: /^[ny]$/.test(b.dataset.p) ? b.dataset.p : +b.dataset.p }) });
     $('qlsame').hidden = true; sameQ = null; qlResult(r, kb);
   } catch (err) { console.error('quicklog:', err); bs.forEach(x => x.disabled = false); $('qlerr').textContent = 'No contact with the dashboard server. Try again in a moment.'; $('qlerr').hidden = false; }
 };

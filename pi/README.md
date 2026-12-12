@@ -86,6 +86,36 @@ sudo systemctl restart glucose-dashboard    # starta om
 sudo systemctl status glucose-dashboard     # körs den?
 ```
 
+## Backup
+
+Dagboken finns bara på Pi:ns minneskort. `pc/backup.js` hämtar en kopia till datorn med SSH-nyckeln ovan. Slå på den en
+gång, i PowerShell från projektmappen:
+
+```powershell
+node pc/backup.js --install      # varje dag kl 12 och 5 minuter efter inloggning, utan fönster
+node pc/backup.js                # en backup nu
+node pc/backup.js --list         # kopiorna som finns
+node pc/backup.js --uninstall    # sluta
+```
+
+Kopiorna ligger i mappen `Glucose-backup` bredvid projektmappen, en per dag: de 30 senaste dagarna och den första i var och
+en av de 12 senaste månaderna. Med följer mätvärden, måltider, doser, anteckningar, sensorbyten och namnen som boten har lärt
+sig. Inloggningen till LibreLinkUp, Telegram-botens token och lösenkoden följer **inte** med. Varje kopia läses och kontrolleras
+innan den räknas, och en trasig fil ersätter aldrig en bra kopia. Rutan Raspberry Pi visar när den senaste gjordes. Har det
+gått mer än 4 dagar blir raden gul, och Telegram-boten säger till.
+
+Lägga tillbaka den senaste (eller `--restore 2026-12-12`) på Pi:n:
+
+```powershell
+node pc/backup.js --restore latest                          # packar upp i en ny mapp och skriver var den ligger
+ssh -t pi "sudo systemctl stop glucose-dashboard && cp -a glucose/data glucose/data-before-restore"
+scp MAPPEN\db.json MAPPEN\readings.jsonl MAPPEN\sensors.json pi:glucose/data/
+ssh -t pi "sudo systemctl start glucose-dashboard"
+```
+
+På ett nytt minneskort: installera först som ovan, kopiera också `telegram.json` (bara namnen) och logga sedan in på
+LibreLinkUp och koppla boten igen under Settings.
+
 ## Uppdatera
 
 Ett kommando i PowerShell, från projektmappen:

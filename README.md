@@ -1,8 +1,8 @@
 # Glucose
 
 En egen dashboard för typ 1-diabetes med en FreeStyle Libre-sensor. Den hämtar värdena från LibreLinkUp varje minut
-och visar kurvan med måltider, insulin och anteckningar. Varje måltid följs i tre timmar (start → topp, och en
-känning om det blev en), och veckan, månaden och året sammanfattas. Måltider loggas med egna ord i dashboarden
+och visar kurvan med måltider, insulin och anteckningar. Varje måltid följs i fem timmar, eller tills nästa måltid
+(start → topp, och en känning om det blev en), och veckan, månaden och året sammanfattas. Måltider loggas med egna ord i dashboarden
 eller via en egen Telegram-bot. En lokal AI (Ollama) tolkar texten och svarar på frågor om datan, utan att något
 lämnar hemmet. Skriver man `/pizza` till boten svarar den med hur många enheter man tog de senaste gångerna och hur
 blodsockret gick; bara då, och i sammanfattningar man själv slagit på eller bett om, går glukosvärden via Telegram.
@@ -15,9 +15,13 @@ Byggd med Claude Code som ett bidrag till SweClockers × ASUS ProArt (november 2
 ## Viktigt
 
 Det här är ett informationsverktyg för eget bruk. Det ger **aldrig dosråd** och ersätter inte Libre-appen eller dess
-larm. Frågor som känns igen som dosfrågor besvaras av servern med ett fast svar innan de når AI:n, och AI:ns svar
-kontrolleras mening för mening innan de visas: ser en mening ut som ett dosråd stoppas svaret där. Kontrollen bygger på
-ord och mönster och fångar inte allt. Lita aldrig på ett tal från AI:n som en dos.
+larm. Frågar man hur mycket man ska ta svarar servern med ett fast nej, innan frågan når AI:n. Frågar man vad man har tagit
+("Hur mycket insulin tog jag förra veckan?") räknar servern ut det ur loggen, utan AI. AI:n får aldrig se några doser, bara
+glukosvärden, måltider och anteckningar, och en mening i dess svar som ändå nämner insulin eller vad man ska ta tas bort.
+Den kontrollen bygger på ord och mönster och fångar inte allt. Lita aldrig på ett tal från AI:n som en dos.
+
+Det man skriver med egna ord loggas direkt bara när allt är förstått. En rätt som aldrig har loggats, och en text som
+"ska ta 4 enheter" eller "tog inte 4 enheter", får först en fråga med knapparna Log it och Don't log.
 
 ## Kör den
 
@@ -41,5 +45,5 @@ som aldrig följer med i git.
 |---|---|
 | `server.js`, `index.html` | Hela appen |
 | `pi/` | Installation och uppdatering på en Raspberry Pi |
-| `pc/` | Starta Ollama dolt i Windows |
+| `pc/` | Backup från Pi:n till datorn varje dag (`node pc/backup.js`), och starta Ollama dolt i Windows |
 | `web/`, `docs/` | Webbdemon: `node web/build.js` bygger `docs/` (GitHub Pages). AI-svaren i demon spelas in med `web/record-ai.js` |

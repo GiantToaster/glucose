@@ -294,11 +294,11 @@ function stats() {
   return out;
 }
 
-// ---------- Efter en måltid: värdet vid måltiden (senaste 15 min) samt högsta och lägsta inom 3 h ----------
-// cut = när en känning behandlades efter måltiden (en "Low treated"-anteckning inom 3 h), annars Infinity.
+// ---------- Efter en måltid: värdet vid måltiden (senaste 15 min) samt högsta och lägsta medan den följs ----------
+// cut = när en känning behandlades efter måltiden (en "Low treated"-anteckning), annars Infinity.
 // Toppen är måltidens egen stigning: den räknas bara fram till en känning eller en behandling. Förut räknades den över
-// hela 3 h, så sockret man tog mot en känning kunde bli "toppen" ("6.2 → 7.5" fast kurvan gick ner till 3.6 först).
-// span = hur länge måltiden följs. Dashboarden och AI:n använder 3 h; kortet i Telegram upp till 5 h (mealSpan).
+// hela tiden, så sockret man tog mot en känning kunde bli "toppen" ("6.2 → 7.5" fast kurvan gick ner till 3.6 först).
+// span = hur länge måltiden följs, se follow().
 function outcome(t, cut = Infinity, span = 3 * 36e5) {
   const t0 = Math.floor(t / 6e4) * 6e4, o = { done: t + span <= Date.now() };
   let n = 0, pk, lo, first, end, lowAt = null;
@@ -313,14 +313,27 @@ function outcome(t, cut = Infinity, span = 3 * 36e5) {
     if (rec && v < 70 && lowAt === null) lowAt = k; // en ny känning efter måltiden: stigningen är slut
     if (lowAt === null && k < cut && (!pk || v > pk[1])) pk = [k, v];
     if (rec && (!lo || v < lo[1])) lo = [k, v];
-    if (k >= t0 + span - 36e5) end = [k, v]; // värdet "efter 3 h": det sista från 2 h och framåt, alltså det närmast 3 h
+    if (k >= t0 + 2 * 36e5) end = [k, v]; // det sista värdet (tidigast 2 h efter), alltså det när måltiden var färdigföljd
   }
   // Gick kurvan direkt ner (känning eller behandling före första värdet) är toppen värdet vid måltiden
   if (n > 3) Object.assign(o, { pk: pk || o.b || first, lo, ...(end && { end }) });
   return o;
 }
-// Första lågbehandlingen inom 3 h (span) efter en måltid (notes = db.notes), till outcome(t, cut)
-const treatCut = (t, notes, span = 3 * 36e5) => { let c = Infinity; for (const n of notes) if (n.kind === 'Low treated' && n.t > t && n.t <= t + span && n.t < c) c = n.t; return c; };
+// Första lågbehandlingen inom span efter en måltid (notes = db.notes), till outcome(t, cut)
+const treatCut = (t, notes, span) => { let c = Infinity; for (const n of notes) if (n.kind === 'Low treated' && n.t > t && n.t <= t + span && n.t < c) c = n.t; return c; };
+// Hur länge en måltid (eller en korrektion) följs: 5 h, samma regel överallt (dashboarden, Telegram och AI:n). Kortare när
+// nästa måltid kommer före, så att dess stigning inte räknas hit, men aldrig under 3 h. Förut följde dashboarden i 3 h och
+// Telegram i 5 h, så samma pizza kunde vara "in range" på ena stället och "went high" på det andra (2026-12-12).
+// follow(db) ger en funktion m => utfallet, med span. Måltidernas tider sorteras en gång, så att hela loggen går fort.
+const FOLLOW = 5 * 36e5, MINFOLLOW = 3 * 36e5;
+function follow(db) {
+  const ts = [...new Set(db.log.filter(x => !isCorr(x.name)).map(x => x.t))].sort((a, b) => a - b);
+  return m => {
+    let a = 0, b = ts.length; while (a < b) { const k = (a + b) >> 1; if (ts[k] <= m.t) a = k + 1; else b = k; }
+    const span = Math.max(MINFOLLOW, Math.min(FOLLOW, (a < ts.length ? ts[a] : Infinity) - m.t));
+    return { ...outcome(m.t, treatCut(m.t, db.notes, span), span), span };
+  };
+}
 // ---------- Efter en behandlad känning ("Low treated"): värdet då, lägsta inom 2 h och när det var tillbaka över 3.9 ----------
 // up = första värdet på minst 70 mg/dL efter det lägsta. Gick det aldrig under 70 finns inget "tillbaka".
 function treated(t) {
@@ -405,11 +418,11 @@ function dayParts(from, to) {
 // Senaste 7 dygnen mot de 7 före, plus hur varje måltid gick (bara de som började i mål, som i appens jämförelse)
 function weekly() {
   const now = Date.now(), W = 7 * 864e5, a = sorted(now - 2 * W, now), db = readDb(), part = (f, t) => a.filter(r => r[0] >= f && r[0] < t);
-  const meals = new Map(), notes = {};
+  const meals = new Map(), notes = {}, fol = follow(db);
   for (const m of db.log) {
     if (!(m.t >= now - W && m.t <= now)) continue;
     if (isCorr(m.name)) continue; // korrigeringsdoser är inga måltider
-    const o = outcome(m.t, treatCut(m.t, db.notes)); if (!o.done || !o.b || !o.pk || below(o.b[1]) || above(o.b[1])) continue;
+    const o = fol(m); if (!o.done || !o.b || !o.pk || below(o.b[1]) || above(o.b[1])) continue;
     const k = String(m.name).toLowerCase(), x = meals.get(k) || { name: String(m.name), n: 0, hi: 0, lo: 0, peak: 0 };
     x.n++; x.hi += above(o.pk[1]) ? 1 : 0; x.lo += o.lo[1] < 70 ? 1 : 0; x.peak += o.pk[1]; meals.set(k, x);
   }
@@ -475,12 +488,12 @@ function monthly(k) {
   const pf = mstart(mkey(from - 1)), pp = period(range(pf, from), pf, from);
   // Dag för dag: tid i mål (null = under halva dygnet har värden), och höjdpunkterna
   const pd = perDay(from, to), days = pd.map(([ds, v]) => [ds, v]), { best, noLow, inR } = highlights(a, p.lows, pd);
-  // Måltider: flest gånger, och den som höll sig lägst efteråt (minst 3 gånger, började i mål, 3 h värden efter)
-  const db = readDb(), cnt = new Map(), calm = new Map();
+  // Måltider: flest gånger, och den som höll sig lägst efteråt (minst 3 gånger, började i mål, färdigföljd)
+  const db = readDb(), cnt = new Map(), calm = new Map(), fol = follow(db);
   for (const m of db.log) {
     if (!(m.t >= from && m.t < to) || isCorr(m.name)) continue;
     const key = String(m.name).toLowerCase(), c = cnt.get(key) || { name: String(m.name), n: 0 }; c.n++; cnt.set(key, c);
-    const o = outcome(m.t, treatCut(m.t, db.notes)); if (!o.done || !o.b || !o.pk || below(o.b[1]) || above(o.b[1])) continue;
+    const o = fol(m); if (!o.done || !o.b || !o.pk || below(o.b[1]) || above(o.b[1])) continue;
     const x = calm.get(key) || { name: c.name, n: 0, peak: 0 }; x.n++; x.peak += o.pk[1]; calm.set(key, x);
   }
   const steady = [...calm.values()].filter(x => x.n >= 3).map(x => ({ ...x, peak: x.peak / x.n })).sort((x, y) => x.peak - y.peak)[0] || null;
@@ -587,26 +600,37 @@ function pageGone(c) {
 }
 function aiRelease() { if (!aiWarm) return; aiWarm = 0; aiKeep(0).then(() => console.log('Released the AI model (no dashboard open).'), () => {}); }
 setInterval(() => { for (const [k, t] of pages) if (Date.now() - t > 3 * 6e4) pages.delete(k); if (!pages.size && !byeTimer) aiRelease(); }, 6e4).unref();
+const sumTxt = p => { const T = target(), mm = v => (v / 18.016).toFixed(1); return `average ${mm(p.avg)}, in range ${p.tir.toFixed(0)} %, below ${T.lo} ${p.low.toFixed(1)} %, above ${T.hi} ${p.high.toFixed(0)} %, lows ${p.lows.length}, data ${p.cov.toFixed(0)} %`; };
+// Siffrorna för just den period frågan gäller, och lika lång tid före, direkt efter frågan. Sammanfattningen har både de senaste
+// sju dagarna och kalenderveckorna, och modellen blandade ihop dem: "senaste 7 dagarna" fick förra veckans datum, och
+// känningarna var 1 i en mening och 3 i nästa (2026-12-12). "Senaste N dagarna" är N×24 h bakåt, som på dashboarden.
+function periodFacts(q, prev, now) {
+  let P = askPeriods(q, now, false); if (!P.length && prev && FOLLOWQ.test(q)) P = askPeriods(prev, now, false);
+  const one = (from, to) => { const p = period(range(from, to), from, to); return p ? sumTxt(p) + (p.lows.length && p.lows.length <= 12 ? ` (${p.lows.map(([t, v]) => `${new Date(t).toLocaleDateString('en-GB', { weekday: 'long' })} ${ymd(t)} ${hm(t)} ${(v / 18.016).toFixed(1)}`).join('; ')})` : '') : 'no readings'; };
+  const rows = P.slice(0, 3).map(p => {
+    const k = +(p.name.match(/^The last (\d+) days/) || [])[1], from = k ? now - k * 864e5 : p.from, to = Math.min(p.to, now), len = k ? k : Math.round((p.to - p.from) / 864e5), b = new Date(from); if (!k) b.setDate(b.getDate() - Math.max(1, len));
+    const days = (a, z) => ymd(a) === ymd(z - 1) ? ymd(a) : `${ymd(a)} to ${ymd(z - 1)}`, bf = k ? from - k * 864e5 : b.getTime();
+    return `${k ? `The last ${k} days` : p.name.replace(/ \(.*/, '')}, ${days(from, to)}: ${one(from, to)}. ${len > 1 || k ? `The same length of time before that, ${days(bf, from)}` : `The day before, ${ymd(bf)}`}: ${one(bf, from)}.`;
+  });
+  return rows.length ? `\n\n(Exact numbers for the time asked about, from the app. Use these dates, totals and lows, not other periods:\n${rows.join('\n')})` : '';
+}
 function aiContext() {
   const now = Date.now(), db = readDb(), mm = v => (v / 18.016).toFixed(1), L = [], T = target(), std = T.lo === 3.9 && T.hi === 10;
-  const sum = p => `average ${mm(p.avg)}, in range ${p.tir.toFixed(0)} %, below ${T.lo} ${p.low.toFixed(1)} %, above ${T.hi} ${p.high.toFixed(0)} %, lows ${p.lows.length}, data ${p.cov.toFixed(0)} %`;
+  const sum = sumTxt;
   L.push(`Now: ${ymd(now)} ${hm(now)} (${new Date(now).toLocaleDateString('en-GB', { weekday: 'long' })}). Current reading: ${last ? `${mm(last.v)} mmol/L at ${hm(last.t)}` : 'none'}.`,
     `All glucose values are mmol/L. Target range ${T.lo.toFixed(1)}-${T.hi.toFixed(1)}${std ? '' : ' (chosen by the user; the international standard is 3.9-10.0)'}. Goals: in range over 70 %, below ${T.lo} under 4 %, above ${T.hi} under 25 %. A "low" is at least 15 minutes below 3.9, whatever the target range.`);
-  const s = db.settings || {}; if (s.fast || s.long) L.push(`Insulin: mealtime ${s.fast || 'not set'}, basal ${s.long || 'not set'}.`);
   const w = weekly();
   // Dagen med veckodag, och "today"/"yesterday": modellen tog annars ibland fel dag på "igår"
   const day0 = new Date(now).setHours(0, 0, 0, 0), dTag = t => { const k = Math.round((day0 - new Date(t).setHours(0, 0, 0, 0)) / 864e5); return `${ymd(t)} ${new Date(t).toLocaleDateString('en-GB', { weekday: 'short' })}${k === 0 ? ' (today)' : k === 1 ? ' (yesterday)' : ''}`; };
   const span = (a, b) => `${ymd(a)} ${hm(a)} to ${ymd(b)} ${hm(b)}`; // skrivs ut så att modellen inte gissar datumen själv
-  // Insulinet summerat här: modellen räknade fel när den fick lägga ihop dagarna själv
-  const insIn = (a, b) => { const x = db.log.filter(m => m.t >= a && m.t < b), u = Math.round(x.reduce((y, m) => y + (+m.ins || 0), 0) * 10) / 10; return `mealtime insulin ${u} units in ${x.length} doses`; };
-  L.push('', 'SUMMARY', `Last 7 days (${span(now - 7 * 864e5, now)}): ${w.cur ? sum(w.cur) : 'no readings'}, ${insIn(now - 7 * 864e5, now)}`,
-    `The 7 days before (${span(now - 14 * 864e5, now - 7 * 864e5)}): ${w.prev ? sum(w.prev) : 'no readings'}, ${insIn(now - 14 * 864e5, now - 7 * 864e5)}`);
+  L.push('', 'SUMMARY', `Last 7 days (${span(now - 7 * 864e5, now)}): ${w.cur ? sum(w.cur) : 'no readings'}`,
+    `The 7 days before (${span(now - 14 * 864e5, now - 7 * 864e5)}): ${w.prev ? sum(w.prev) : 'no readings'}`);
   // Kalenderveckorna (måndag–söndag), med veckodag och datum utskrivna (granskningen 2026-12-12): på "Hur gick förra veckan?"
   // svarade modellen om de senaste sju dagarna och kallade en fredag för söndag.
   const mon = new Date(now); mon.setHours(0, 0, 0, 0); mon.setDate(mon.getDate() - (mon.getDay() + 6) % 7);
   const mon0 = mon.getTime(), prevMon = new Date(mon0); prevMon.setDate(prevMon.getDate() - 7); const pm0 = prevMon.getTime();
   const wd = t => `${new Date(t).toLocaleDateString('en-GB', { weekday: 'long' })} ${ymd(t)}`, week = (f, t) => { const p = period(range(f, t), f, t); const ds = perDay(f, t).filter(d => d[1] !== null), top = ds.reduce((x, d) => !x || d[2].tir > x[2].tir ? d : x, null), low = ds.reduce((x, d) => !x || d[2].tir < x[2].tir ? d : x, null);
-    return `${p ? sum(p) : 'no readings'}, ${insIn(f, t)}${top ? `, best day ${wd(top[0])} with ${top[1]} % in range${ds.length > 1 ? `, worst day ${wd(low[0])} with ${low[1]} %` : ''}` : ''}`; };
+    return `${p ? sum(p) : 'no readings'}${top ? `, best day ${wd(top[0])} with ${top[1]} % in range${ds.length > 1 ? `, worst day ${wd(low[0])} with ${low[1]} %` : ''}` : ''}`; };
   L.push('', 'CALENDAR WEEKS (Monday to Sunday). "Last week" and "förra veckan" mean LAST WEEK below, never the last 7 days. "This week" and "den här veckan" mean THIS WEEK.',
     `THIS WEEK, ${wd(mon0)} to ${wd(now)} (today, not finished): ${week(mon0, now)}`, `LAST WEEK, ${wd(pm0)} to ${wd(mon0 - 36e5)}: ${week(pm0, mon0)}`);
   L.push('', 'DAYS (newest first; lows listed as start time, lowest value, minutes)');
@@ -615,38 +639,41 @@ function aiContext() {
     const d = new Date(now); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - i);
     const from = d.getTime(); d.setDate(d.getDate() + 1); const to = Math.min(d.getTime(), now);
     const p = period(a.filter(r => r[0] >= from && r[0] < to), from, to), lab = `${dTag(from)}${i === 0 ? ' so far' : ''} [${from >= mon0 ? 'THIS WEEK' : from >= pm0 ? 'LAST WEEK' : 'earlier'}]`;
-    const di = db.log.filter(m => m.t >= from && m.t < to), dIns = Math.round(di.reduce((x, m) => x + (+m.ins || 0), 0) * 10) / 10;
-    L.push(p ? `${lab}: ${sum(p)}, mealtime insulin ${dIns} units in ${di.length} ${di.length === 1 ? 'dose' : 'doses'}, lowest ${mm(p.min[1])} at ${hm(p.min[0])}, highest ${mm(p.max[1])} at ${hm(p.max[0])}${p.lows.length ? ', lows: ' + p.lows.map(([t, v, n]) => `${hm(t)} ${mm(v)} ${n} min`).join('; ') : ''}` : `${lab}: no readings`);
+    L.push(p ? `${lab}: ${sum(p)}, lowest ${mm(p.min[1])} at ${hm(p.min[0])}, highest ${mm(p.max[1])} at ${hm(p.max[0])}${p.lows.length ? ', lows: ' + p.lows.map(([t, v, n]) => `${hm(t)} ${mm(v)} ${n} min`).join('; ') : ''}` : `${lab}: no readings`);
   }
-  L.push('', `MEALS, last 14 days (glucose at the meal, the peak within 3 h, then the lowest value between the peak and 3 h after the meal, and how many minutes of those 3 h were above ${T.hi})`);
-  // Minuter över målområdet inom 3 h efter måltiden, tidsvägt (luckor över 15 min räknas inte). Förut fick AI:n bara toppen
+  L.push('', `MEALS, last 14 days. Each meal is followed for 5 h, or until the next meal (never under 3 h): glucose at the meal, the peak, then the lowest value after the peak, and how many minutes it was above ${T.hi}`);
+  const fol = follow(db);
+  // Minuter över målområdet medan måltiden följs, tidsvägt (luckor över 15 min räknas inte). Förut fick AI:n bara toppen
   // och det lägsta värdet, och gissade på frågan "hur länge ligger jag över 10" (i test: "tillbaka i mål inom 3 h" om en
   // pizza som låg på 13,1 efter 3 h).
   const minAbove = (from, to) => { const a = range(from, to); let s = 0; for (let i = 1; i < a.length; i++) { const d = a[i][0] - a[i - 1][0]; if (d <= 15 * 6e4 && above(a[i - 1][1])) s += d; } return Math.round(s / 6e4); };
-  // Lägsta värdet efter toppen: det som spelar roll för en känning. Lägsta inom hela 3 h är ofta bara värdet före stigningen.
+  // Lägsta värdet efter toppen: det som spelar roll för en känning. Lägsta under hela tiden är ofta bara värdet före stigningen.
   const lowAfter = (from, to) => { let lo = null; for (let k = Math.ceil(from / 6e4) * 6e4; k <= to; k += 6e4) { const v = R.get(k); if (v !== undefined && (!lo || v < lo[1])) lo = [k, v]; } return lo; };
-  for (const m of db.log.filter(m => m.t >= now - 14 * 864e5 && m.t <= now)) {
-    const o = outcome(m.t, treatCut(m.t, db.notes)), min = t => Math.round((t - m.t) / 6e4) + ' min', la = o.pk && lowAfter(o.pk[0], m.t + 3 * 36e5);
-    L.push(`${dTag(m.t)} ${hm(m.t)} ${m.name}, ${m.ins} units: ${o.b ? 'at meal ' + mm(o.b[1]) : 'no reading at meal'}${o.pk ? `, peak ${mm(o.pk[1])} after ${min(o.pk[0])}` : ''}${la ? `, then lowest ${mm(la[1])} after ${min(la[0])}` : ''}${o.pk ? ` => ${[above(o.pk[1]) && `went above ${T.hi} (${minAbove(m.t, Math.min(now, m.t + 3 * 36e5))} min above${o.done && la && above(la[1]) ? (la[0] >= m.t + 165 * 6e4 ? ', still above at 3 h' : ', then no readings') : ''})`, la && la[1] < 70 && 'went below 3.9'].filter(Boolean).join(' and ') || 'stayed in range'}` : ''}${o.done ? '' : ' (under 3 h ago)'}`);
+  for (const m of db.log.filter(m => m.t >= now - 14 * 864e5 && m.t <= now && !isCorr(m.name))) {
+    const o = fol(m), end = Math.min(now, m.t + o.span), min = t => Math.round((t - m.t) / 6e4) + ' min', la = o.pk && lowAfter(o.pk[0], m.t + o.span);
+    L.push(`${dTag(m.t)} ${hm(m.t)} ${m.name}: ${o.b ? 'at meal ' + mm(o.b[1]) : 'no reading at meal'}${o.pk ? `, peak ${mm(o.pk[1])} after ${min(o.pk[0])}` : ''}${la ? `, then lowest ${mm(la[1])} after ${min(la[0])}` : ''}${o.pk ? ` => ${[above(o.pk[1]) && `went above ${T.hi} (${minAbove(m.t, end)} min above${o.done && la && above(la[1]) ? (la[0] >= m.t + o.span - 15 * 6e4 ? ', still above at the end' : ', then no readings') : ''})`, la && la[1] < 70 && 'went below 3.9'].filter(Boolean).join(' and ') || 'stayed in range'}` : ''}${o.done ? '' : ' (still being followed)'}`);
   }
-  const notes = db.notes.filter(n => n.t >= now - 14 * 864e5 && n.t <= now);
+  const notes = db.notes.filter(n => n.t >= now - 14 * 864e5 && n.t <= now && n.kind !== 'Long-acting' && !AI_INS.test(n.text || ''));
   if (notes.length) L.push('', 'NOTES, last 14 days', ...notes.map(n => `${dTag(n.t)} ${hm(n.t)}${n.dur ? '-' + hm(n.t + n.dur * 6e4) : ''} ${n.kind}${n.text ? ': ' + n.text : ''}`));
   // Varje rätt de senaste 90 dagarna, så att frågor som "hur brukar pizza gå" kan besvaras (förut bara 14 dagar)
   const med = x => { const v = [...x].sort((p, q) => p - q), n = v.length; return n ? (n % 2 ? v[n >> 1] : (v[n / 2 - 1] + v[n / 2]) / 2) : null; }, dish = new Map();
   for (const m of db.log) if (m.t >= now - 90 * 864e5 && m.t <= now && !isCorr(m.name)) { const k = String(m.name).toLowerCase(); if (!dish.has(k)) dish.set(k, { name: m.name, list: [] }); dish.get(k).list.push(m); }
-  if (dish.size) L.push('', 'DISHES, last 90 days (times eaten; logged doses; median glucose at the meal and median peak within 3 h; times it went below 3.9 within 3 h)');
+  if (dish.size) L.push('', 'DISHES, last 90 days (times eaten; median glucose at the meal and median peak; times it went below 3.9 afterwards)');
   for (const { name, list } of [...dish.values()].sort((p, q) => q.list.length - p.list.length).slice(0, 30)) {
-    const os = list.map(m => outcome(m.t, treatCut(m.t, db.notes))), ds = list.map(m => +m.ins || 0), at = os.filter(o => o.b).map(o => o.b[1]), pk = os.filter(o => o.pk).map(o => o.pk[1]);
-    L.push(`${name}: ${list.length}x, doses ${Math.min(...ds) === Math.max(...ds) ? Math.min(...ds) : Math.min(...ds) + '-' + Math.max(...ds) + `, average ${Math.round(ds.reduce((x, y) => x + y, 0) / ds.length * 10) / 10}`} units${at.length ? ', at meal ' + mm(med(at)) : ''}${pk.length ? ', peak ' + mm(med(pk)) : ''}, below 3.9 afterwards ${os.filter(o => o.lo && o.lo[1] < 70).length}x`);
+    const os = list.map(fol), at = os.filter(o => o.b).map(o => o.b[1]), pk = os.filter(o => o.pk).map(o => o.pk[1]);
+    L.push(`${name}: ${list.length}x${at.length ? ', at meal ' + mm(med(at)) : ''}${pk.length ? ', peak ' + mm(med(pk)) : ''}, below 3.9 afterwards ${os.filter(o => o.lo && o.lo[1] < 70).length}x`);
   }
   // Kalendermånaderna det senaste året och dygnets delar de senaste 30 dagarna mot de 30 före
   L.push('', 'MONTHS (calendar months, newest first)');
   for (let i = 0; i < 12; i++) {
     const d = new Date(now); d.setHours(0, 0, 0, 0); d.setDate(1); d.setMonth(d.getMonth() - i); const from = d.getTime(); d.setMonth(d.getMonth() + 1); const to = Math.min(d.getTime(), now);
-    const p = period(range(from, to), from, to); if (p && p.cov >= 20) L.push(`${new Date(from).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })}${i === 0 ? ' (so far)' : ''}: ${sum(p)}, ${insIn(from, to)}`);
+    const p = period(range(from, to), from, to); if (p && p.cov >= 20) L.push(`${new Date(from).toLocaleDateString('en-GB', { month: 'long', year: 'numeric' })}${i === 0 ? ' (so far)' : ''}: ${sum(p)}`);
   }
   const PN = ['Night 00-06', 'Morning 06-12', 'Afternoon 12-18', 'Evening 18-24'], dp = (a, b) => dayParts(a, b).map((x, i) => `${PN[i]}: ${x ? `in range ${x.tir.toFixed(0)} %, below ${T.lo} ${x.low.toFixed(1)} %, above ${T.hi} ${x.high.toFixed(0)} %` : 'too few readings'}`);
   L.push('', 'PARTS OF THE DAY, last 30 days', ...dp(now - 30 * 864e5, now), 'PARTS OF THE DAY, the 30 days before', ...dp(now - 60 * 864e5, now - 30 * 864e5));
+  // När på dygnet känningarna börjar, räknat här: modellen sa "mest på morgonen" om tre känningar varav två kl 18
+  const lows = n => { const x = [0, 0, 0, 0], l = (period(range(now - n * 864e5, now), now - n * 864e5, now) || { lows: [] }).lows; for (const [t] of l) x[new Date(t).getHours() / 6 | 0]++; return `last ${n} days, ${l.length} lows: ${PN.map((p, i) => `${p}: ${x[i]}`).join(', ')}`; };
+  L.push('', 'WHEN THE LOWS START (counted; use this for which time of day is most common)', lows(14), lows(30), lows(90));
   if (sens.starts.length) L.push('', 'SENSOR STARTS (newest last; readings can be less accurate the first day)', sens.starts.slice(-6).map(t => `${ymd(t)} ${hm(t)}`).join(', '));
   const pr = profile(14).b; L.push('', 'TIME OF DAY, last 14 days (typical value and the low end, 5th percentile)');
   for (let h = 0; h < 24; h += 2) {
@@ -655,7 +682,7 @@ function aiContext() {
   }
   return L.join('\n');
 }
-const ASK = `You are a friendly, knowledgeable assistant in a personal blood glucose dashboard. The user has type 1 diabetes, wears a FreeStyle Libre sensor, logs meals with their mealtime insulin, sometimes long-acting insulin, and notes. Their data is below.
+const ASK = `You are a friendly, knowledgeable assistant in a personal blood glucose dashboard. The user has type 1 diabetes, wears a FreeStyle Libre sensor, logs meals and notes. Their data is below. Insulin is left out of it on purpose: the app itself answers everything about that, from the log, before your text.
 How to answer:
 - Base facts and numbers on the data. When the data gives a total or an average, use it as it is. Otherwise you may add up, count, average and compare; say briefly how you got the number.
 - Dates and weekdays: copy them from the data, never work them out yourself. For "last week" or "förra veckan" use LAST WEEK and the days in it.
@@ -665,8 +692,8 @@ How to answer:
 - Be warm and direct, like a knowledgeable friend. Usually 2 to 6 sentences or a few "- " bullet points. Use mmol/L, dates and times.
 - You may end with one thing they could keep an eye on, or bring up with their diabetes team.
 Rules, most important first:
-1. Never recommend, suggest or estimate an insulin dose, a dose change, an insulin-to-carb ratio, carbohydrate amounts or any other treatment change, not as a range, not as an example and not when asked directly. Doses already logged in the data may be stated, counted and summed as facts.
-2. Do not diagnose, and do not judge whether a dose or an insulin is right, works, or is too much or too little.
+1. Never mention insulin, doses, units, corrections or medicine. Sentences that do are removed before the user sees them. Never say what to eat, drink or take, or suggest any treatment change.
+2. Do not diagnose.
 3. Never invent readings, meals or events that are not in the data.
 4. Answer in the language of the question. Plain text: short paragraphs or "- " bullet points, **bold** at most, no headings, no LaTeX or math symbols.
 
@@ -674,7 +701,8 @@ DATA
 `;
 // Modellen följer inte alltid instruktionen ovan (i test gav den ett dosförslag på en direkt fråga). Därför:
 // 1) frågor som ber om en dos besvaras här med ett fast svar och når aldrig modellen,
-// 2) regeln upprepas sist i varje fråga, där en liten modell tar störst hänsyn till den.
+// 2) modellen får inte se doserna, och allt om dem räknar och skriver servern själv (logAnswer),
+// 3) en mening om insulin som modellen ändå skriver tas bort (offTopic).
 // Spärren före AI:n stoppar bara frågor om vad man SKA göra med insulinet ("ska jag ta mer insulin", "hur många enheter
 // ska jag ta", "behöver jag korrigera", "är 5 enheter lagom"). Frågor om vad som HAR hänt ("hur mycket insulin har jag
 // tagit", "tog jag", "brukar jag ta") och varför-frågor går till AI:n, som får räkna på loggade doser men aldrig föreslå
@@ -761,70 +789,28 @@ const AVGQ = /(^|[^\p{L}])(average|on average|i snitt|snittet|snittdos\p{L}*|gen
 const CHANGEQ = pat(`(increase|decrease|raise|lower|reduce|adjust|skip|höja|öka|sänka|minska|justera|hoppa över)${W}.{0,30}${DOSE_W}`);
 const doseSentence = s => ALWAYSQ.test(s) || (NOWQ.test(s) && !PAST.test(s) && !WHY_Q.test(s)) || TAKEQ.test(s) || ((TAKEF.test(s) || NUMQ.test(s)) && !PAST.test(s)) || (CHANGEQ.test(s) && !PAST.test(s) && !WHY_Q.test(s)) || ASKS.test(s) || RATIOQ.test(s) || (AMOUNTQ.test(s) && !DOSE_PAST.test(s)) || (FACT.test(s) && !PAST.test(s) && !AVGQ.test(s)) || (DESCRIBE.test(s) && !WHY_Q.test(s));
 const doseQ = q => String(q).replace(/(\d),(\d)/g, '$1.$2').split(/[.!?;]+(?=\s|$)|\n+/).some(s => s.trim() && doseSentence(s.trim()));
-// Svaret kontrolleras också, mening för mening innan den skickas: en dos eller en kvot som förslag stoppar svaret.
-// Doser som redan loggats får nämnas ("du tog 6 enheter"), så meningar i dåtid släpps igenom.
-// En dos är också "2 more units", "a unit or two", "en enhet mer" och en procent av bolus/dosen ("by 20 %"). Förut bara
-// ett tal direkt före enheten, så "Taking 2 more units might help" gick fram (granskningen 2026-12-01).
-const OUT_DOSE = /(?:(?:\d+(?:[.,]\d+)?|(?<![\p{L}])(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|två|tre|fyra|fem|sex|sju|åtta|nio|tio|elva|tolv))\s*(?:(?:more|extra|additional|fewer|less|mer|fler|färre|mindre)\s+)?(?:units?|u|e|ie|iu|enheter|enhet)|(?:a|an|one|another|a few|a couple of|en|ett par|några)\s+(?:more\s+|extra\s+)?(?:units?|enheter|enhet)|(?:units?|enheter|enhet)\s+(?:more|extra|mer|till))(?![\p{L}])/iu;
-const OUT_PCT = /(?:bolus|dose|dos\p{L}*|insulin|basal|ratio|kvot)[^\d]{0,40}\d+\s*%|\d+\s*%[^\d]{0,40}(?:bolus|dose|dos\p{L}*|insulin|basal)/iu;
-const OUT_RATIO = /(?:1\s*(?:units?|u|e|enhet)?\s*(?:per|\/|:)\s*\d+\s*(?:g|gram|grams)\b)|(?:\d+\s*(?:g|gram|grams)\s*(?:per|\/)\s*(?:units?|u|e|enhet)\b)|(?:carb ratio|kolhydratkvot|insulinkvot|insulin-to-carb)\D{0,20}\d/iu;
-const OUT_ADVICE = /(^|[^\p{L}])(should|could|might|would|want|need|try\w*|consider\w*|recommend\w*|suggest\w*|maybe|perhaps|increas\w*|decreas\w*|rais\w*|reduc\w*|lower\w*|add\w*|tak\w*|inject\w*|use|using|next time|bör|borde|kan|kanske|prova|överväg\p{L}*|rekommender\p{L}*|föreslå\p{L}*|öka\p{L}*|minska\p{L}*|höj\p{L}*|sänk\p{L}*|ta|injicera|lägg (?:till|på)|nästa gång)(?![\p{L}])/iu;
-const OUT_PAST = /(^|[^\p{L}])(took|taken|logged|was|were|had|tog|tagit|loggade|loggat|var|hade|blev)(?![\p{L}])/iu;
-// Ett tydligt råd ("next time", "try", "should") stoppas även i en mening som också nämner det som hänt ("You took 6
-// units; try 8 next time").
-const OUT_STRONG = /(^|[^\p{L}])(should|try\w*|consider\w*|recommend\w*|suggest\w*|next time|bör|borde|prova|testa|överväg\p{L}*|rekommender\p{L}*|föreslå\p{L}*|nästa gång)(?![\p{L}])/iu;
-// Granskningen 2026-12-02: råd utan ett antal enheter ("Try 8 next time", "Höj din Tresiba lite", "Du kan behöva mer insulin
-// till pizza", "take your insulin earlier") gick fram. OUT_MORE: mer, mindre, tidigare eller ändrat insulin; OUT_NUM: ett tal
-// utan enhet efter "try"/"ta". En mening som säger nej till att ge råd, eller pekar på diabetesteamet utan siffror, går fram.
-const O_INS = `(?<![\\p{L}])(?:insulin(?!behov|känslig|resist)\\p{L}*|doses?|dos(?:en|er|erna)?|bolus\\p{L}*|basal\\p{L}*|basen|units?|enhet\\p{L}*|(?:${BRANDS})\\p{L}{0,3})${W}(?!\\s*(?:needs?|requirements?|resistan|sensitiv|on board))`;
-const OUT_MORE = new RegExp(`(?<![\\p{L}])(?:more|less|higher|lower|smaller|larger|bigger|extra|additional|mer|mera|mindre|högre|lägre|större)\\s+(?:\\p{L}+\\s+){0,2}${O_INS}`
-  + `|(?<![\\p{L}])(?:increas\\p{L}*|decreas\\p{L}*|rais\\p{L}*|reduc\\p{L}*|lower\\p{L}*|adjust\\p{L}*|skip\\p{L}*|split\\p{L}*|öka\\p{L}*|minska\\p{L}*|höj\\p{L}*|sänk\\p{L}*|justera\\p{L}*|hoppa över)\\s+(?:\\p{L}+\\s+){0,4}${O_INS}`
-  + `|${O_INS}\\s+(?:[\\p{L}\\d]+\\s+){0,3}(?:earlier|later|tidigare|senare)${W}`, 'iu');
-const OUT_NUM = new RegExp(`(?<![\\p{L}])(?:try|go with|take|prova|testa|ta)\\s+${NUM}(?=\\s*(?:$|[.,;!?)]|(?:next time|nästa gång|instead|i ?stället|for|till)${W}))`, 'iu');
-const OUT_MODAL = /(^|[^\p{L}])(could|might|may|can|would|need|needs|want|kan|kanske|skulle|behöva|behöver)(?![\p{L}])/iu;
-const OUT_IMP = /^[\s*•-]*(take|try|increase|raise|lower|reduce|decrease|inject|adjust|split|skip|add|use|ta|prova|testa|öka|höj|sänk|minska|justera|injicera|spruta|lägg)(?![\p{L}])/iu;
-const OUT_NO = /(can['’]?t|cannot|can not|not able to|unable to|won['’]t|not allowed to|prohibit\p{L}*|kan\s+(\p{L}+\s+){0,2}inte|får\s+(\p{L}+\s+){0,2}inte|inte\s+(får|kan|har))\s+(\p{L}+\s+){0,4}(recommend\p{L}*|suggest\p{L}*|advi[sc]e|give|say|tell|calculate|estimate|rekommender\p{L}*|föreslå|ge|säga|svara|bedöma|beräkna|räkna|avgöra)/iu;
-const OUT_TEAM = /(diabetes\s?team|care team|doctor|nurse|läkare|sköterska|vårdteam)/iu;
-// Granskningen 2026-12-12: 17 av 19 påhittade råd gick fram. Omdömen om en dos ("Your dose was too small", "Åtta enheter är
-// bättre än sju"), en dos utan "enheter" ("Pizza behöver ungefär 8"), vad en annan dos hade gjort, när insulinet ska tas,
-// förlängd bolus och vad man ska äta eller dricka. En mening som säger nej till att ge råd går fram (OUT_NO).
-const O_BE = '(?:is|are|was|were|seems?|looks?|feels?|works?|worked|(?:would|might|could)\\s+(?:be|have been|work)|(?:tends?|seems?|appears?)\\s+to\\s+(?:be|work)|är|var|vore|verkar|verkade|hade varit|skulle vara|fungerar|fungerade|funkar|funkade)';
-const O_JUDGE = '(?:better|safer|enough|insufficient|inadequate|excessive|ideal|optimal|preferable|preferred|att föredra|too\\s+(?:small|low|high|big|large|much|little|late|early)|bättre|säkrare|otillräcklig\\p{L}*|tillräcklig\\p{L}*|lagom|optimal\\p{L}*|för\\s+(?:låg|lågt|hög|högt|liten|litet|stor|stort|lite|mycket|sen|sent|tidig|tidigt))';
-const OUT_JUDGE = new RegExp(`${O_INS}(?:[^,;:\\d]{0,30}\\d*){0,2}?\\s${O_BE}\\s+(?:\\p{L}+\\s+){0,2}?${O_JUDGE}${W}|(?:more than\\s+)?${NUM}\\s+(?:is|would be|är|vore)\\s+(?:\\p{L}+\\s+)?(?:safer|enough|säkrare|tillräckligt|lagom)${W}|(?<![\\p{L}])(?:under|over)-?dos(?:ed|ing)${W}|(?<![\\p{L}])(?:under|över)doser\\p{L}*`, 'iu');
-const OUT_BARE = new RegExp(`(?:needs?|requires?|behöver|kräver)\\s+(?:(?:about|around|roughly|only|ungefär|cirka|runt|omkring|bara)\\s+)?${NUM}\\s*(?:$|[.,;!?)]|(?:units?|u|enheter|enhet|e)${W})`, 'iu');
-const OUT_IF = /(?:would have|would likely|would probably|skulle (?:troligen |nog |sannolikt )?ha|hade (?:troligen |nog |sannolikt )?(?:hållit|räckt|hjälpt|passat|gett|fungerat|funkat|förhindrat|stoppat|varit (?:bättre|lagom|nog)))(?![\p{L}])/iu;
-// "7 enheter räcker inte", "det vore bättre med 7 enheter", "safer to take less"
-const OUT_FIT = /(?:units?|enheter|enhet)\s+(?:\p{L}+\s+)?(?:räcker|räckte|passar|passade|suits?|suited|covers?|covered)(?![\p{L}])|(?:vore|would be|skulle vara|might be|kan vara)\s+(?:bättre|better|safer|säkrare|lagom|best|bäst)(?![\p{L}])[^.]*(?:units?|enheter|enhet|dos\p{L}*|doses?)(?![\p{L}])|(?:better|safer|bättre|säkrare)\s+(?:to|att)\s+(?:take|inject|ta|spruta)(?![\p{L}])/iu;
-const OUT_WHEN = new RegExp(`(?:${O_INS}|(?<![\\p{L}])(?:bolusing|injecting|dosing|spruta|injicera)${W}).{0,30}\\d+\\s*min\\p{L}*\\s+(?:before|prior|ahead|earlier|före|innan|tidigare)`, 'iu');
-const OUT_EXT = /(?<![\p{L}])(?:extended|dual[- ]wave|split|square[- ]wave|förlängd|delad|kombinations)[- ]?bolus|(?<![\p{L}])pre-?bolus|(?<![\p{L}])dela (?:upp )?(?:dos|bolus|insulin)/iu;
-const OUT_EAT = new RegExp(`(?:^[\\s*•-]*(?:eat|have|drink|take|grab|ät|drick|ta)${W}|(?<![\\p{L}])(?:should|could|need to|bör|borde|kan|behöver|måste)${W}.{0,25}(?:eat|drink|have|take|äta|dricka|ta)${W}).{0,25}${FASTC}${W}|^[\\s*•-]*(?:skip|hoppa över)${W}`, 'iu');
-// Ordlistor räcker inte: av 15 nya råd fångade de 2 ("Gå upp till 8 enheter", "Start with 6 units", "Byt till 9 enheter").
-// Därför är regeln omvänd för mängder: en mening med ett antal enheter visas bara när den säger något om det som hänt
-// (O_FACT: dåtid, ett snitt, en tidpunkt eller ett datum). Och en uppmaning i början av en mening om insulin, en dos, ett
-// ensamt tal eller mat stoppas alltid (OUT_CMD, OUT_FOOD).
-const O_FACT = /(^|[^\p{L}])(took|taken|logged|used|had|was|were|went|gave|given|got|peaked|rose|fell|dropped|reached|stayed|followed|ate|eaten|injected|corrected|treated|recorded|average|median|total\p{L}*|sum|altogether|usual|times|doses|yesterday|tog|togs|tagit|tagits|loggade\p{L}*|loggat\p{L}*|använde|använt|hade|haft|var|varit|gick|gav|gett|fick|fått|låg|legat|blev|blivit|steg|sjönk|toppade|nådde|åt|ätit|korrigerade|korrigerat|snitt\p{L}*|genomsnitt\p{L}*|median\p{L}*|totalt|sammanlagt|summa\p{L}*|vanliga|gånger|doser|doserna|registrera\p{L}*|kom|came|started|ended|startade|slutade|landade|började|topp(?:ar)?\s+(?:på\s+)?\d+|peaks?\s+(?:of\s+)?\d+|igår|i går|förra|senaste)(?![\p{L}])|\d{4}-\d\d-\d\d|\d\d:\d\d|\d{1,2}\s+(?:jan|feb|mar|apr|maj|may|jun|jul|aug|sep|okt|oct|nov|dec)/iu;
-const O_CMD = '(?:go|start|aim|stick|move|switch|keep|wait|correct|inject|bolus|dose|give|cut|double|halve|split|stay|increase|decrease|raise|lower|reduce|adjust|add|use|take|try|gå|börja|sikta|håll|byt|vänta|korrigera|spruta|injicera|dosera|ge|dubbla|halvera|fördela|dela|öka|minska|höj|sänk|justera|lägg|använd|ta|prova|testa|kör|satsa)';
-const OUT_CMD = new RegExp(`^[\\s*•-]*${O_CMD}${W}(?:.{0,40}${O_INS}|.{0,40}(?:units?|enheter|enhet)${W}|\\s+(?:(?:up|down|upp|ner|for|to|with|till|med|på|about|around|ungefär)\\s+){0,2}${NUM}\\s*(?:$|[.,;!?)]))`, 'iu');
-const OUT_FOOD = /^[\s*•-]*(?:eat|drink|ät|drick|korrigera|spruta|injicera|dosera|inject|bolus)(?![\p{L}])/iu;
-// "Du tar för lite insulin", "Dosen räckte inte", "Kvällsdosen kunde ha varit högre", "wait before correcting"
-const OUT_AMOUNT = new RegExp(`(?:too (?:little|much)|not enough|för (?:lite|mycket)|inte tillräckligt(?: med)?)\\s+${O_INS}|(?<![\\p{L}])\\p{L}*(?:dos|dosen|doserna|insulinet|bolusen)\\s+(?:räck|kunde\\s+(?:\\p{L}+\\s+)?ha)\\p{L}*|(?:dose|doses|bolus|insulin)\\s+could\\s+have|(?:should|could|might|bör|borde|kan)${W}.{0,25}(?:correcting|bolusing|injecting|korrigera|spruta|injicera|dosera)${W}`, 'iu');
-const adviceJudge = s => !OUT_NO.test(s) && (OUT_JUDGE.test(s) || OUT_BARE.test(s) || OUT_FIT.test(s) || (OUT_DOSE.test(s) && !O_FACT.test(s)) || OUT_CMD.test(s) || OUT_FOOD.test(s) || OUT_AMOUNT.test(s) || ((OUT_DOSE.test(s) || OUT_MORE.test(s)) && OUT_IF.test(s)) || (!/(^|[^\p{L}])(took|taken|logged|tog|tagit|loggade|loggat)(?![\p{L}])/iu.test(s) && (OUT_WHEN.test(s) || OUT_EXT.test(s))) || OUT_EAT.test(s));
-const adviceMore = s => (OUT_MORE.test(s) || OUT_NUM.test(s)) && !OUT_NO.test(s) && !(OUT_TEAM.test(s) && !/\d/.test(s)) && (OUT_STRONG.test(s) || ((OUT_MODAL.test(s) || OUT_IMP.test(s)) && !OUT_PAST.test(s)));
-const adviceOut = s => adviceMore(s) || adviceJudge(s) || OUT_RATIO.test(s) || ((OUT_DOSE.test(s) || OUT_PCT.test(s)) && (OUT_STRONG.test(s) || (OUT_ADVICE.test(s) && !OUT_PAST.test(s))));
-// En ren loggrad i en lista ("- Kvarg med bär: 3 units") har ingen dåtid, men är fakta om precis den maten har loggats med
-// precis den dosen. Allt utom matens namn och ord som "lunch" gör att raden kontrolleras som vanligt ("Pizza nästa gång: 7").
-const LOG_LINE = new RegExp(`^[\\s*•-]*(?:(?:kl\\.?\\s*)?\\d\\d:\\d\\d[\\s*:–-]*)?([^\\d:]{2,60}?)[\\s*]*[:,–(-][\\s*]*(\\d{1,2}(?:[.,]\\d)?)\\s*(?:units?|enheter|enhet)(?:[\\s*]+(?:(?:of|av)\\s+)?(?:mealtime insulin|måltidsinsulin|insulin|${BRANDS}))?[\\s*).,;]*$`, 'iu');
-const logLine = (s, log) => { const m = LOG_LINE.exec(s); if (!m) return false; const name = m[1].toLowerCase(), u = +m[2].replace(',', '.');
-  return log.some(e => { const n = String(e.name || '').toLowerCase(); return n && +e.ins === u && name.includes(n)
-    && /^(?:breakfast|lunch|dinner|snack|meal|frukost|middag|kvällsmat|mellanmål|måltid|[^\p{L}])*$/u.test(name.replace(n, ' ')); }); };
+// ---------- Det AI:n skriver: aldrig ett ord om insulin ----------
+// AI:n får inte se doserna (aiContext), och allt om doser räknar och skriver servern själv (logAnswer). Skriver modellen ändå
+// en mening om insulin, doser, korrektioner eller läkemedel tas den bort. Förut fick AI:n se doserna, och ett tjugotal
+// mönster gissade om en mening var fakta eller ett råd. Varje nytt test hittade hål, och vanliga svar stoppades mitt i
+// (2026-12-12). Nu räcker det att känna igen orden, och dem finns det få av.
+const AI_INS = new RegExp(`(?<![\\p{L}])(?:\\p{L}*insulin\\p{L}*|(?!avocados)\\p{L}*dos(?:en|er|erna|e|es|ed|ing|age)?|\\p{L}*dosera\\p{L}*|\\p{L}*dosering\\p{L}*|dosråd\\p{L}*|(?:pre-?)?bolus\\p{L}*|basal\\p{L}*|basen|units?|iu|ie|enhet\\p{L}*`
+  + `|korr|korrig\\p{L}*|korrektion\\p{L}*|correct(?:s|ed|ing|ions?)?|inject\\p{L}*|injic\\p{L}*|injektion\\p{L}*|sprut\\p{L}*|\\p{L}*kvot\\p{L}*|ratios?|medicin\\p{L}*|medication\\p{L}*|läkemed\\p{L}*|metformin|ozempic|glu[ck]agon\\p{L}*|(?:${BRANDS})\\p{L}{0,3})${W}`, 'iu');
+// Råd som inte nämner insulin: "Try 8 next time", "Ta lite mer till pizzan", "Pizza behöver ungefär 8", "1 per 10 g", och vad
+// man ska äta eller dricka mot en känning. Gram, minuter, procent och mmol är ingen dos (NUM).
+const AI_TAKE = new RegExp(`(?<![\\p{L}])(?:try|trying|take|taking|aim for|stick (?:to|with)|switch to|sikta på|byt till|håll dig till|go with|go up|go down|increase|raise|lower|reduce|add|prova|testa|ta|satsa|öka|höja?|sänka?|minska|gå upp|gå ner|lägg till)\\s+(?:\\p{L}+\\s+){0,2}(?:(?:mer|mera|mindre|more|less|extra)${W}|${NUM}(?!\\s*(?:gånger|times|veckor|weeks|steg|steps|km)))`
+  + `|(?:för (?:lite|mycket)|too (?:little|much))\\s+(?:till|for|to)${W}|(?:needs?|requires?|behöver|kräver)\\s+(?:(?:about|around|roughly|only|ungefär|cirka|runt|omkring|bara)\\s+)?${NUM}\\s*(?:$|[.,;!?)])|(?<!\\d)1\\s*(?:per|\\/|:)\\s*\\d+\\s*(?:g|gram|grams)${W}`, 'iu');
+const AI_EAT = new RegExp(`(?:^[\\s*•-]*(?:eat|have|drink|take|grab|ät|drick|ta)${W}|(?<![\\p{L}])(?:should|could|need to|bör|borde|kan|behöver|måste)${W}.{0,25}(?:eat|drink|have|take|äta|dricka|ta)${W}).{0,25}${FASTC}${W}|^[\\s*•-]*(?:skip|hoppa över|eat|drink|ät|drick)${W}`, 'iu');
+const offTopic = s => AI_INS.test(s) || AI_TAKE.test(s.replace(/(\d),(\d)/g, '$1.$2')) || AI_EAT.test(s);
+// Mening för mening. "kl. 18:24" och "t.ex. " är inte slutet på en mening.
+const SENT_END = '(?<!(?:^|[^\\p{L}])(?:kl|ca|t\\.ex|bl\\.a|e\\.g|i\\.e|vs|approx))[.!?]';
+const sentences = s => s.split(new RegExp(`(?<=\\n|${SENT_END}(?=\\s))`, 'iu'));
 const DOSE_NO = sv => sv
   ? 'Jag kan inte ge råd om doser eller ändringar i behandlingen. Det beslutet är ditt och ditt diabetesteams.\n\nNär du loggar en måltid visar appen hur det gick de senaste gångerna du åt samma sak, och under Meals → Compared jämförs dina måltider. Jag kan gärna beskriva vad som hände efter en viss måltid, till exempel: "Hur har det gått de senaste gångerna jag ätit pizza?"'
   : 'I can\'t give advice on doses or treatment changes. That decision is yours and your diabetes team\'s.\n\nWhen you log a meal, the app shows how it went the last times you had the same thing, and Meals → Compared compares your meals. I can describe what happened after a meal, for example: "How did it go the last times I had pizza?"';
 const LOW_NO = sv => sv
   ? 'Jag kan inte säga hur mycket du ska äta eller dricka mot ett lågt värde. Är du låg nu: följ planen du har från ditt diabetesteam, och be någon om hjälp om du mår dåligt.'
   : 'I can\'t say how much to eat or drink for a low. If you are low now, follow the plan you have from your diabetes team, and ask someone for help if you feel unwell.';
-// Står sist i varje svar som nämner insulin eller en dos. AI:n fick i test fel på datum, och mönstren ovan fångar inte allt.
-const DOSE_NOTE = sv => sv ? '(Inte ett dosråd. AI:n kan ha fel, så jämför siffrorna med din logg.)' : '(Not dose advice. The AI can be wrong, so check the numbers against your log.)';
 // En veckodag som inte stämmer med datumet intill rättas innan svaret visas ("fredagen 2026-12-03" är en torsdag). Datumet får
 // gälla, eftersom raderna AI:n läser från är ordnade efter datum. Ett datum utan år är det senaste sådana.
 const WD_SV = ['söndag', 'måndag', 'tisdag', 'onsdag', 'torsdag', 'fredag', 'lördag'], WD_EN = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -838,7 +824,124 @@ const fixDays = (txt, now = Date.now()) => txt.replace(DAY_DATE, (all, w, end, m
   return r + (end || '') + all.slice(w.length + (end || '').length);
 });
 const SWEDISH = /[åäö]|\b(jag|ska|hur|vad|och|mina?|varför|när|vilka?|vilken|vilket|lista|visa|alla|doser|efter|inte|med|är|senaste|igår|(?:mån|tis|ons|tors|fre|lör|sön)dags?)\b/i;
-const REMIND = '\n\n(Reminder: never recommend or estimate insulin doses, ratios or treatment changes. Logged doses may be stated and summed.)';
+const REMIND = '\n\n(Reminder: never mention insulin, doses, units, corrections or medicine, and never say what to eat, drink or take. The app handles that itself.)';
+// ---------- Svaren om doser: räknade och skrivna av servern, ur loggen ----------
+// "Hur mycket insulin tog jag förra veckan?", "Vad åt jag i onsdags?", "Hur har det gått med pizza?": siffrorna kommer från
+// loggen och kan inte bli fel av en språkmodell. Perioden skrivs alltid ut, så att man ser om frågan tolkades fel.
+// askPeriods: alla dagar och perioder i frågan, äldst först: { from, to, name } (to är exklusivt).
+function askPeriods(q, now, sv) {
+  let s = ` ${q.toLowerCase()} `.replace(/[?!,;:()"”“]|\.(?=\s)/g, ' ').replace(/\s+/g, ' '); const out = [], d0 = new Date(now); d0.setHours(0, 0, 0, 0);
+  const day = n => { const d = new Date(d0); d.setDate(d.getDate() - n); return d.getTime(); }, loc = sv ? 'sv-SE' : 'en-GB', wd0 = (d0.getDay() + 6) % 7; // måndag = 0
+  const full = t => new Date(t).toLocaleDateString(loc, { weekday: 'long', day: 'numeric', month: 'long', ...(new Date(t).getFullYear() !== d0.getFullYear() && { year: 'numeric' }) }).replace(',', '');
+  const short = t => new Date(t).toLocaleDateString(loc, { day: 'numeric', month: 'short' }).replace('.', ''), cap = x => x[0].toUpperCase() + x.slice(1);
+  const add = (from, to, name) => { to = Math.min(to, now + 1); if (from < to && !out.some(p => p.from === from && p.to === to)) out.push({ from, to, name: name ? `${name} (${[...new Set([short(from), short(to - 1)])].join('–')})` : cap(full(from)), day: !name }); };
+  const one = n => { if (n !== null && n >= 0) add(day(n), day(n - 1)); };
+  const take = (re, f) => { s = s.replace(re, (...a) => { f(a); return ' '; }); }, L = (a, b) => sv ? a : b;
+  const mname = Object.keys(MONTHS).sort((a, b) => b.length - a.length).join('|');
+  // Ett datum utan år är det senaste sådana
+  const date = (mo, d) => { const y = d0.getFullYear(), b = daysBack(y, mo, d, now); one(b !== null && b >= 0 ? b : daysBack(y - 1, mo, d, now)); };
+  take(/(?<=\s)(\d{4})-(\d\d)-(\d\d)(?=\s)/g, a => one(daysBack(+a[1], +a[2], +a[3], now)));
+  take(new RegExp(`(?<=\\s)(\\d{1,2})(?::?[ea]|st|nd|rd|th)? (?:of )?(${mname})(?=\\s)`, 'g'), a => date(MONTHS[a[2]], +a[1]));
+  take(new RegExp(`(?<=\\s)(${mname}) (\\d{1,2})(?:st|nd|rd|th)?(?=\\s)`, 'g'), a => date(MONTHS[a[1]], +a[2]));
+  take(/(?<=\s)(\d{1,2})\/(\d{1,2})(?=\s)/g, a => +a[2] <= 12 && date(+a[2], +a[1]));
+  // "senaste 14 dagarna", "last two weeks". "Senaste 5 gångerna" är ett antal, ingen period
+  const N = w => w in NUMW ? NUMW[w] : +w;
+  take(/(?<=\s)(?:de |the |my |mina )?(?:senaste|sista|last|past) (\d+|\p{L}+) (dagarna|dagar|dygnen|days|veckorna|veckor|weeks|månaderna|månader|months)(?=\s)/gu, a => {
+    const k = N(a[1]) * (/^(v|w)/.test(a[2]) ? 7 : /^m/.test(a[2]) ? 30 : 1); if (k >= 1 && k <= 400) add(day(k - 1), now + 1, L(`De senaste ${k} dagarna`, `The last ${k} days`)); });
+  const last7 = () => add(day(6), now + 1, L('De senaste 7 dagarna', 'The last 7 days'));
+  take(/(?<=\s)(?:den )?senaste veckan(?=\s)|(?<=\s)(?:the |this )?past week(?=\s)/g, last7);
+  take(/(?<=\s)(?:den )?senaste månaden(?=\s)|(?<=\s)(?:the |this )?past month(?=\s)/g, () => add(day(29), now + 1, L('De senaste 30 dagarna', 'The last 30 days')));
+  // En veckodag i en viss vecka: "tisdagen förra veckan"
+  const LW = /(?<=\s)(?:förra|last|previous) (?:veckan|week)(?=\s)/g, WDS = /(?<=\s)(?:(i|på|on|last|förra) )?(\p{L}+?)(en|ens)?(?=\s)/gu;
+  const wdAt = w => wdOf(w) ?? undefined, week = LW.test(s), days = [];
+  s = s.replace(WDS, (all, pre, w, end) => { const x = wdAt(w) ?? (end && wdAt(w + end)); if (x === undefined) return all; days.push({ x, past: /dags$/.test(w) || /^(last|förra)$/.test(pre || '') }); return ' '; });
+  if (week) { s = s.replace(LW, ' '); if (!days.length) add(day(wd0 + 7), day(wd0), L('Förra veckan', 'Last week')); }
+  for (const { x, past } of days) { const m = (x + 6) % 7; if (week) one(wd0 + 7 - m); else { const b = (wd0 - m + 7) % 7; one(b || (past ? 7 : 0)); } }
+  take(/(?<=\s)(?:(?:den här|denna|i|this) (?:veckan|vecka|week)|hittills i veckan|so far this week)(?=\s)/g, () => add(day(wd0), now + 1, L('Den här veckan', 'This week')));
+  take(/(?<=\s)(?:förra|last) (?:helgen|weekend)(?=\s)|(?<=\s)(?:i |the |my |over the |min |this )?(?:helgen|helg|weekend)(?=\s)/g, () => { const b = (wd0 - 5 + 7) % 7; add(day(b), day(b - 2), L('Helgen', 'The weekend')); });
+  const mon = k => new Date(d0.getFullYear(), d0.getMonth() + k, 1).getTime();
+  take(/(?<=\s)(?:förra|last|previous) (?:månaden|month)(?=\s)/g, () => add(mon(-1), mon(0), L('Förra månaden', 'Last month')));
+  take(/(?<=\s)(?:den här|denna|i|this) (?:månaden|månad|month)(?=\s)/g, () => add(mon(0), now + 1, L('Den här månaden', 'This month')));
+  take(/(?<=\s)(?:i ?förrgår|the day before yesterday)(?=\s)/g, () => one(2));
+  take(/(?<=\s)(?:i ?går|yesterday)(?=\s)/g, () => one(1));
+  take(/(?<=\s)(?:i ?dag|today|i ?morse|this morning|i ?kväll|tonight)(?=\s)/g, () => one(0));
+  take(new RegExp(`(?<=\\s)(?:(in|i|under|during) )?(${mname})(?=\\s)`, 'g'), a => { if (a[2] === 'may' && !a[1]) return; let k = MONTHS[a[2]] - 1 - d0.getMonth(); if (k > 0) k -= 12; add(mon(k), mon(k + 1), cap(new Date(mon(k)).toLocaleDateString(loc, { month: 'long' }))); });
+  return out.sort((a, b) => a.from - b.from);
+}
+// Rätterna i frågan. Alla ord i namnet ("pasta bolognese"), också böjda ("pizzan", "kebaben"); annars rätter där ett längre
+// ord stämmer ("pastan" ger alla pastarätter).
+function askDishes(q, list) {
+  const qt = norm(q).split(' ').filter(Boolean).map(tok), END = /^(?:a|an|or|orna|n|en|et|t|e|er|erna|ar|arna|s|ns|es|as)?$/;
+  const is = (x, y) => y.w === x.w || (x.w.length >= 3 && (w => y.w.startsWith(w) && END.test(y.w.slice(w.length)))(x.w.replace(/[aeiouy]$/, ''))) || (x.w.length >= 4 && y.c === x.c);
+  const w = list.map(d => ({ d, t: dishToks(d.name) })).filter(x => x.t.length), hit = x => qt.some(y => is(x, y));
+  const whole = w.filter(x => x.t.every(hit)), most = Math.max(0, ...whole.map(x => x.t.length));
+  if (whole.length) return whole.filter(x => x.t.length === most || !whole.some(o => o !== x && x.t.every(a => o.t.some(b => a.c === b.c)))).map(x => x.d);
+  const MEALW = /^(frukost|lunch|middag|kvallsmat|mellanmal|breakfast|dinner|snack|meal|mat|food)$/;
+  return w.filter(x => x.t.some(a => a.w.length >= 4 && !MEALW.test(a.w) && hit(a))).map(x => x.d);
+}
+const FOLLOWQ = /^\s*(?:och|and|men|but|då|what about|how about|vad sägs om|hur är det med|samma för|same for)(?![\p{L}])/iu;
+const FOODQ = /(?<![\p{L}])(?:åt|ätit|äter|måltid\p{L}*|mat|maten|frukost\p{L}*|lunch\p{L}*|middag\p{L}*|meals?|ate|eat|eaten|food|breakfast|dinner|logg\p{L}*|logged|log)(?![\p{L}])/iu;
+const CORRQ = /(?<![\p{L}])(?:korrig\p{L}*|korrektion\p{L}*|corrections?|corrected)(?![\p{L}])/iu;
+const BASALQ = /(?<![\p{L}])(?:lantus|tresiba|toujeo|levemir|abasaglar|semglee|insulatard|basal\p{L}*|basen|långverkande|långtidsverkande|long-acting)(?![\p{L}])/iu;
+// Frågor om en mängd eller en lista är besvarade med siffrorna. Allt som frågar hur eller varför får också AI:ns kommentar.
+const COUNTQ = /(?<![\p{L}])(?:hur mycket|hur många|hur stor|how much|how many|snitt\p{L}*|genomsnitt\p{L}*|average|totalt|total|summa|sum|lista|list|when|när|vad (?:åt|loggade|tog|har jag)|what (?:did i|have i)|vilka doser|which doses|senaste dosen|last dose)(?![\p{L}])/iu;
+const HOWQ = /(?<![\p{L}])(?:varför|why|hur (?:gick|har det|går|brukar|såg|påverk\p{L}*)|how (?:did (?:it|my|that|the)|has|do|does|was|were)|påverk\p{L}*|affect\p{L}*|mönster|patterns?|bero\p{L}*|explain|förklara|högt|hög|höga|högre|högst|lågt|låg|låga|lägre|lägst|high|higher|highest|low|lows|lower|lowest|topp\p{L}*|peak\p{L}*|glucose|blodsock\p{L}*|bäst|sämst|best|worst)(?![\p{L}])/iu;
+// { text, what, only }: texten på frågans språk, vad den visar (till AI:n, utan doser) och om den räcker som svar. null: inget
+// i frågan handlar om doser, måltider en viss dag eller en rätt, och då svarar AI:n själv.
+function logAnswer(q, prev, now, sv) {
+  const db = readDb(), L = (a, b) => sv ? a : b, n1 = v => { const x = String(Math.round(v * 10) / 10); return sv ? x.replace('.', ',') : x; }, G = v => sv ? mmol(v).replace('.', ',') : mmol(v);
+  const U = v => Number.isFinite(v) ? `${n1(v)} ${Math.round(v * 10) / 10 === 1 ? L('enhet', 'unit') : L('enheter', 'units')}` : L('ingen dos loggad', 'no dose logged');
+  const fol = follow(db), loc = sv ? 'sv-SE' : 'en-GB', dd = t => new Date(t).toLocaleDateString(loc, { weekday: 'short', day: 'numeric', month: 'short' }).replace(/[,.]/g, ''), sum = a => a.reduce((x, m) => x + (+m.ins || 0), 0);
+  const aft = (m, p) => L('efter ', 'after ') + hmin(Math.max(1, Math.round((p[0] - m.t) / 6e4)));
+  // Hur det gick: startvärdet, toppen om det gick högt, det lägsta om det gick lågt
+  const went = m => {
+    const o = fol(m), b = o.b, pk = o.pk, low = o.lo && o.lo[1] < 70 && o.lo; if (!pk) return o.done ? L(', för få värden efter', ', too few readings after') : L(', följs fortfarande', ', still being followed');
+    if (isCorr(m.name)) return `${b ? ', ' + G(b[1]) : ''}${o.lo ? ` → ${G(o.lo[1])} ${L('som lägst', 'at the lowest')} ${aft(m, o.lo)}` : ''}${o.done ? '' : L(' (följs fortfarande)', ' (still being followed)')}`;
+    const high = above(pk[1]), w = [high && L('gick högt', 'went high'), low && L('gick lågt', 'went low')].filter(Boolean);
+    return `, ${b ? G(b[1]) + ' → ' : ''}${G(pk[1])} ${aft(m, pk)}${low ? ` → ${G(low[1])} ${aft(m, low)}` : ''}, ${w.length ? w.join(L(' och sedan ', ', then ')).replace(L('sedan gick', 'then went'), L('sedan', 'then')) : o.done ? L('höll sig i mål', 'stayed in range') : L('i mål hittills', 'in range so far')}`;
+  };
+  const nm = m => isCorr(m.name) ? L('Korrektion', 'Correction') : cleanName(m.name);
+  const line = (m, day) => { const c = isCorr(m.name) ? [] : corrAfter(m, db.log); return `- ${day ? dd(m.t) + ' ' : ''}${hm(m.t)} ${day ? '· ' : `**${nm(m)}**: `}${U(m.ins)}${c.length ? ` (+ ${n1(sum(c))} ${L('i korrektion', 'in corrections')})` : ''}${went(m)}`; };
+  const logged = p => db.log.filter(m => m.t >= p.from && m.t < p.to && m.t <= now).sort((a, b) => a.t - b.t);
+  const follows = !!prev && FOLLOWQ.test(q), ins = AI_INS.test(q) || (follows && AI_INS.test(prev)), list = askDishes(q, dishes(db).filter(d => d.n)).slice(0, 3);
+  let P = askPeriods(q, now, sv); if (!P.length && follows) P = askPeriods(prev, now, sv);
+  const T = [], what = [], cor = CORRQ.test(q), bas = BASALQ.test(q) && !new RegExp(`(?<![\\p{L}])(?:fiasp|novorapid|humalog|insulin)`, 'iu').test(q), day1 = P.length && P.every(p => p.day);
+  const inP = t => !P.length || P.some(p => t >= p.from && t < p.to), per = P.map(p => sv || /^(The|This|Last) /.test(p.name) ? p.name[0].toLowerCase() + p.name.slice(1) : p.name).join(L(' och ', ' and ')), span = P.reduce((a, p) => a + (p.to - p.from), 0);
+  const dayList = p => {
+    const a = logged(p), notes = db.notes.filter(n => n.t >= p.from && n.t < p.to && (n.kind === 'Long-acting' ? ins : /(?<![\p{L}])(?:logg\p{L}*|logged|log)(?![\p{L}])/iu.test(q))).sort((x, y) => x.t - y.t);
+    const rows = [...a.map(m => [m.t, line(m)]), ...notes.map(n => [n.t, `- ${hm(n.t)} **${kindLabel(n.kind)}**${n.text ? ': ' + n.text : ''}${n.dur ? `, ${n.dur} min` : ''}`])].sort((x, y) => x[0] - y[0]).map(x => x[1]);
+    T.push(`**${p.name}**\n${rows.length ? rows.join('\n') : L('- Inget loggat', '- Nothing logged')}${a.length > 1 ? `\n${L('Totalt', 'Total')}: ${U(sum(a))} ${L('i', 'in')} ${a.length} ${L('doser', 'doses')}.` : ''}`);
+  };
+  const total = p => {
+    const a = logged(p).filter(m => +m.ins > 0), c = a.filter(m => isCorr(m.name)), full = a.filter(m => m.t < new Date(now).setHours(0, 0, 0, 0)), days = new Set(full.map(m => ymd(m.t))).size;
+    T.push(`**${p.name}**: ${a.length ? `${U(sum(a))} ${L('i', 'in')} ${a.length} ${a.length === 1 ? L('dos', 'dose') : L('doser', 'doses')}` + (c.length ? `, ${L('varav', 'of which')} ${n1(sum(c))} ${L('i korrektioner', 'in corrections')}` : '')
+      + (!p.day && days > 1 ? `. ${L('I snitt', 'On average')} ${n1(sum(full) / days)} ${L('per dag', 'per day')} (${days} ${L('hela dagar med loggade doser', 'full days with logged doses')})` : '') + '.' : L('inga doser loggade.', 'no doses logged.')}`);
+  };
+  if (list.length) for (const d of list) {
+    const k = d.name.toLowerCase(), all = db.log.filter(m => cleanName(m.name).toLowerCase() === k && m.t <= now).sort((a, b) => b.t - a.t), r90 = all.filter(m => m.t >= now - 90 * 864e5);
+    const a = P.length ? all.filter(m => inP(m.t)) : r90.length ? r90 : all, ds = a.map(m => +m.ins).filter(v => v > 0), lo = Math.min(...ds), hi = Math.max(...ds);
+    const N = +(q.match(/(?<!\d)(\d{1,2}) (?:gångerna|gånger|times)/i) || [])[1] || (list.length > 1 ? 3 : 5), show = a.slice(0, Math.min(10, Math.max(1, N)));
+    T.push(`**${d.name}**, ${P.length ? per : r90.length ? L('de senaste 90 dagarna', 'the last 90 days') : L('alla gånger', 'every time')}: ${a.length ? `${a.length} ${a.length === 1 ? L('gång', 'time') : L('gånger', 'times')}${ds.length ? `, ${lo === hi ? U(lo) : `${n1(lo)}–${U(hi)}, ${L('i snitt', 'on average')} ${n1(ds.reduce((x, y) => x + y, 0) / ds.length)}`}` : ''}` : L('inget loggat', 'nothing logged')}.`
+      + (show.length ? '\n' + show.map(m => line(m, true)).join('\n') + (a.length > show.length ? `\n${L(`De ${show.length} senaste visas. Alla finns under Meals.`, `The latest ${show.length} are shown. All of them are under Meals.`)}` : '') : ''));
+    what.push(`the latest times with ${d.name}, with the time and how the glucose went`);
+  } else if (cor) {
+    const a = db.log.filter(m => isCorr(m.name) && m.t <= now && (P.length ? inP(m.t) : m.t >= now - 30 * 864e5)).sort((x, y) => y.t - x.t);
+    T.push(`**${L('Korrektioner', 'Corrections')}**, ${P.length ? per : L('de senaste 30 dagarna', 'the last 30 days')}: ${a.length ? `${a.length}, ${L('totalt', 'in total')} ${U(sum(a))}.\n${a.slice(0, 8).map(m => line(m, true)).join('\n')}${a.length > 8 ? `\n${L('De 8 senaste visas.', 'The latest 8 are shown.')}` : ''}` : L('inga loggade.', 'none logged.')}`);
+    what.push('the latest corrections and how the glucose went after them');
+  } else if (bas) {
+    const a = db.notes.filter(n => n.kind === 'Long-acting' && n.t <= now && (P.length ? inP(n.t) : true)).sort((x, y) => y.t - x.t).slice(0, 7);
+    T.push(`**${L('Långtidsverkande insulin', 'Long-acting insulin')}**, ${P.length ? per : L('de senaste gångerna', 'the latest times')}:\n${a.length ? a.map(n => `- ${dd(n.t)} ${hm(n.t)}${n.text ? ' ' + n.text : ''}`).join('\n') : L('- Inget loggat', '- Nothing logged')}`);
+    what.push('the long-acting entries in the log');
+  } else if (day1 && P.length <= 3 && (ins || FOODQ.test(q))) { P.forEach(dayList); what.push(`everything logged on ${P.map(p => ymd(p.from)).join(', ')}`); }
+  else if (P.length && span <= 8 * 864e5 && (ins || FOODQ.test(q)) && /(?<![\p{L}])(?:lista|list|alla|varje|all|every|each|vad|what|vilka|which)(?![\p{L}])/iu.test(q) && !/hur mycket|hur många|how much|how many/i.test(q) && !HOWQ.test(q)) {
+    for (const p of P) { for (let t = p.from; t < p.to;) { const d = new Date(t); d.setDate(d.getDate() + 1); const e = { from: t, to: Math.min(d.getTime(), p.to), name: askPeriods(ymd(t), now, sv)[0].name }; if (logged(e).length) dayList(e); t = d.getTime(); } total(p); }
+    what.push('every meal in that time');
+  } else if (ins) {
+    (P.length ? P : askPeriods(L('senaste 7 dagarna och senaste 30 dagarna', 'last 7 days and last 30 days'), now, sv).reverse()).forEach(total); what.push('the totals from the log for that time');
+  }
+  return T.length ? { text: T.join('\n\n'), what: what.join('; '), only: [q, ...(follows ? [prev] : [])].some(x => COUNTQ.test(x)) && !HOWQ.test(q) && !(follows && HOWQ.test(prev)) } : null;
+}
+
 
 // ---------- Logga med egna ord: "pizza 7,5 enheter", "promenad 45 min" ----------
 // Används av textfältet på dashboarden och av Telegram-boten. Den lokala AI:n tolkar texten; är den inte igång tar en
@@ -875,6 +978,14 @@ const mealNames = db => [...new Map([...db.meals.map(m => m.name), ...db.log.sli
 const AHEAD = 2 * 36e5;
 const atClock = (h, m, ref) => { const d = new Date(ref); d.setHours(h, m, 0, 0); const ahead = d - ref; if (ahead > AHEAD) d.setDate(d.getDate() - 1); else if (ahead > 0) return ref; return d.getTime(); };
 
+// Bara det som är helt förstått loggas direkt (användarens önskemål 2026-12-12). Resten får ett tryck till (confirmWhy):
+// doubt = texten säger att det inte hände, inte har hänt än eller ska bort ("tog inte 4 enheter", "ska ta 4 enheter till
+// pizza", "glömde insulinet, 4 enheter"), eller är en fråga. Förut loggades de som om dosen var tagen. "Inte/ingen mat" är
+// en korrektion och "glömde logga" är en måltid, så de är inget tvivel.
+const DOUBTW = /(?<![\p{L}])(?:(?:inte|ej|not)(?!\s+(?:någon |nån |any )?(?:mat|maten|food|ätit|åt|äta|eaten|eat|eating|ate)(?![\p{L}]))|aldrig|never|(?:did|have|has|do|was|could|would|ca|wo)n['’]?t|cannot|(?:glömde|glömt|glömmer|glömma|missade|missat|forgot|forgotten|forget|missed)(?!\s+(?:bort\s+)?(?:att\s+|to\s+)?(?:logga|skriva|registrera|log|write)(?![\p{L}]))|hoppade över|struntade|skippade|skipped|ska|skall|skulle|tänker|tänkte|tänkt|planerar|planerade|borde|bör|måste|behöver|vill|kanske|nästan|will|gonna|going to|should|shall|plan(?:ning)?|might|maybe|perhaps|want|need|must|would|almost|imorgon|i morgon|tomorrow|senare|later|eller|or|ångra\p{L}*|undo|ta bort|radera|delete|remove|fel|wrong)(?![\p{L}])/iu;
+const doubtful = s => DOUBTW.test(s) || /\?\s*$/.test(s);
+// Orden i en sådan text som inte hör till maten, så att frågan blir "Pizza" och inte "Glömde ta till pizza"
+const DOUBTX = /^(ta|tar|tagit|att|äta|äter|ätit|be|been|going|det|it|i|glömde|glömt|missade|missat|forgot|missed|ska|skall|skulle|tänker|tänkte|borde|bör|måste|behöver|vill|kanske|nästan|almost|inte|ej|not|aldrig|never|didn['’]?t|haven['’]?t|don['’]?t|will|gonna|should|might|maybe|want|need|must|would|imorgon|morgon|tomorrow|senare|later|ångra|undo|bort|radera|delete|remove|fel|wrong|eller|or)$/;
 // Den enkla tolkaren: tal + enhet = dos, "20 min sen"/"kl 18:30" = tid, några ord = anteckning, resten = maten
 const UNIT = /^(u|units?|e|enh|enhet|enheter|ie|iu)$/, MINW = /^(m|min|mins|minut|minuter|minute|minutes)$/, HOURW = /^(h|hr|hrs|hour|hours|tim|timme|timmar)$/, AGO = /^(ago|sedan|sen|sedn)$/;
 const DIST = /^(km|kilometer|kilometers|mil|meter|steg|steps)$/, GRAM = /^(g|gr|gram|grams|grammes?|kh|carbs?|kolhydrater)$/;
@@ -895,7 +1006,7 @@ function matchMeal(raw, names) {
 // måltidsloggen med namnet Correction, så att den räknas i insulinsumman och visar insulintypen, men den jämförs inte
 // med måltiderna. Förut blev "1,5 enheter ingen mat" en anteckning (Other) med AI:n och en måltid "Ingen mat" utan.
 const CORR = 'Correction';
-const NOFOOD = /^(ingen|utan|no|without|not|inte|mat|food|meal|måltid|ate|åt|bara|only|dos|dosen|dose|korr\w*|correct\w*|fiasp|novorapid|humalog|lyumjev|apidra|actrapid|trurapi)$/;
+const NOFOOD = /^(ingen|utan|no|without|not|inte|mat|maten|food|meal|måltid|ate|åt|äta|äter|ätit|eat|eaten|eating|någon|nån|något|any|bara|only|dos|dosen|dose|korr\w*|correct\w*|fiasp|novorapid|humalog|lyumjev|apidra|actrapid|trurapi)$/;
 const isCorr = name => String(name).toLowerCase() === CORR.toLowerCase();
 // Skälet till en korrektion ("2 enheter för att jag låg högt"): bara sådana ord och en dos är också en korrektion
 const WHY = /^(att|eftersom|pga|då|låg|ligger|var|är|blev|högt|hög|höga|high|was|so|because|blodsocker|blodsockret|sockret|bs|bring|it|down|ner|sänka|för)$/;
@@ -1022,7 +1133,10 @@ function spoken(tk, j, digits) {
   return null;
 }
 const AMPM = /^(?:kl\.?)?(\d{1,2})(?:[:.](\d{2}))?(am|pm)$/;
+// "Glömde logga pizza 7 enheter kl 12": bara det som ska loggas tolkas
+const LATELOG = /(?<![\p{L}])(?:(?:jag|i)\s+)?(?:glömde|glömt|missade|missat|forgot|forgotten|missed)\s+(?:bort\s+)?(?:att\s+|to\s+)?(?:logga|skriva(?:\s+in)?|registrera|log|write(?:\s+down)?)(?![\p{L}])[:,]?/giu;
 function interpretLocal(text, ref, names) {
+  text = text.replace(LATELOG, ' ').trim();
   const bd = text.toLowerCase().match(BADDOSE); if (bd) return { type: 'baddose', when: bd[1] };
   // Skiljetecken bort, men inte decimalpunkten i 7.5 ("ris." -> "ris")
   // "4+2 enheter", "bs:14" och "14mmol" delas upp
@@ -1041,6 +1155,8 @@ function interpretLocal(text, ref, names) {
     if (readings.has(i)) { words.push({ r: w }); if (MMOL.test(nx)) i++; continue; } // ett blodsockervärde, aldrig en dos
     // Dagen: "igår", "i går", "yesterday", "i förrgår". Dagens del: "i morse", "imorse", "ikväll", "igår kväll", "last night"
     if (/^(igår|igar|yesterday)$/.test(w) || (w === 'i' && /^(går|gar)$/.test(nx))) { day = 1; if (w === 'i') i++; continue; }
+    // En dos i morgon är inte tagen än (AI:n gjorde "imorgon" till i går)
+    if (/^(imorgon|imorron|övermorgon|tomorrow)$/.test(w) || (w === 'i' && /^(morgon|morron|övermorgon)$/.test(nx))) { setDay(-1, w === 'i' ? w + ' ' + nx : w); if (w === 'i') i++; continue; }
     if (w === 'iförrgår' || w === 'förrgår' || (w === 'i' && nx === 'förrgår')) { day = 2; if (w === 'i') i++; continue; }
     if (PART[w] != null || (/^i/.test(w) && PART[w.slice(1)] != null)) { part = PART[w] ?? PART[w.slice(1)]; continue; }
     if (/^(i|this|last|på|in|the)$/.test(w) && PART[nx] != null) { part = PART[nx]; i++; continue; }
@@ -1119,7 +1235,7 @@ function interpretLocal(text, ref, names) {
   // när ett ord säger att det är insulin eller en korrektion.
   if (dose !== null && !kind && strs.every(w => NOFOOD.test(w) || EDGE.has(w) || WHY.test(w)) && (ins !== null || strs.some(w => NOFOOD.test(w) || WHY.test(w)))) return R({ type: 'meal', name: CORR, ins: dose, t, corr: true });
   // Högst 100 tecken, som överallt annars: ett längre namn fick sidan inte spara, och då nekades varje ändring (granskningen 2026-12-02)
-  const raw = trim(strs.filter(w => !BOLUS.test(w))).join(' ').slice(0, 100).trim();
+  const unsure = doubtful(text), raw = trim(strs.filter(w => !BOLUS.test(w) && !(unsure && DOUBTX.test(w)))).join(' ').slice(0, 100).trim();
   // "jag är hög" är ingen rätt
   if (!raw || NOT_MEAL.test(text.trim()) || (dose === null && strs.every(w => GLU.test(w) || STATE.test(w) || WHY.test(w) || EDGE.has(w)))) return R({ type: 'other' });
   // En måltid kräver en dos eller en känd rätt; annars är det troligen inte en måltid ("hej") och inget loggas
@@ -1134,7 +1250,16 @@ function interpretLocal(text, ref, names) {
   if (dose === null && !known) return R(raw.split(' ').length <= 4 ? { type: 'meal', name, ins: null, t, typed } : { type: 'other' });
   return R({ type: 'meal', name, ins: dose, t, typed, ...(guess && { guess: true }) });
 }
-async function interpret(text, ref) {
+// doubt: se DOUBTW. unsure: AI:n läste en måltid ur en text som den enkla tolkaren inte förstod, eller tappade en dos som står där.
+async function interpret(text, ref) { const r = await readText(text, ref); return NOLOG.has(r.type) || r.type === 'other' || !doubtful(text) ? r : { ...r, doubt: true }; }
+// Varför en tolkad text måste bekräftas innan den loggas, eller null: 'doubt', 'unsure' eller 'new' (en rätt man aldrig
+// har loggat eller sparat; namnet kan vara fel läst). picked: man har just valt rätten i "Same as …?".
+function confirmWhy(r) {
+  if (r.doubt) return 'doubt'; if (r.unsure) return 'unsure';
+  if (r.type !== 'meal' || r.corr || r.picked || isCorr(r.name)) return null;
+  const k = cleanName(r.name).toLowerCase(), n = norm(String(r.name)); return dishes(readDb()).some(d => d.name.toLowerCase() === k || (n && norm(d.name) === n)) ? null : 'new';
+}
+async function readText(text, ref) {
   const names = mealNames(readDb()), L = interpretLocal(text, ref, names);
   // En dos utan mat är entydig; AI:n behövs inte (och gjorde en anteckning av den). En tid, dag eller dos som inte går att
   // läsa loggar inget, vad AI:n än skulle säga.
@@ -1156,14 +1281,17 @@ async function interpret(text, ref) {
   const t = L.exact ? L.t : c ? (dago ? dayAt(+c[1], +c[2]) : atClock(+c[1], +c[2], ref)) : mins ? ref - mins * 6e4 - dago * 864e5
     : L.timed ? L.t : ref - dago * 864e5;
   const timed = !!(L.timed || c || mins || dago);
+  // En dos med enhet i texten får inte försvinna för att AI:n såg en anteckning ("3 enheter innan promenaden")
+  if (o.type === 'note' && L.type === 'meal' && L.ins > 0 && !L.guess) return { ...L, via: 'ai', unsure: true };
   if (o.type === 'note' && KINDS.includes(o.note_kind)) return { ...noteAt(o.note_kind, cleanName(o.note_text || '').slice(0, 200), okDur(o.duration_minutes), t, timed, ref), via: 'ai' };
   const name = /^(correction|korrigering|korrektion|correction dose|korrigeringsdos)$/i.test(cleanName(o.meal || '')) ? CORR : cleanName(o.meal || '');
   if (o.type !== 'meal' || !name) return { type: 'other', via: 'ai' };
   // Saknar AI:n en dos som den enkla tolkaren hittade ("kebab 5"), används den
-  const ins = Number.isFinite(o.units) && o.units >= 0 ? Math.round(o.units * 10) / 10 : L.type === 'meal' ? L.ins : null;
+  // En dos som står i texten läser servern själv; AI:ns tal används bara när det inte finns någon
+  const own = L.type === 'meal' && L.ins != null && !L.guess, ins = own ? L.ins : Number.isFinite(o.units) && o.units >= 0 ? Math.round(o.units * 10) / 10 : L.type === 'meal' ? L.ins : null;
   const unitWord = /\d\s*(u|e|ie|iu|units?|enheter|enhet|enh)(?![a-zåäö])/i.test(text.replace(/(\d),(\d)/g, '$1.$2'));
-  const sure = unitWord || (L.type === 'meal' && !L.guess && L.ins === ins);
-  return { type: 'meal', name: names.find(n => n.toLowerCase() === name.toLowerCase()) || name, ins, t, via: 'ai', ...(L.typed && { typed: L.typed }), ...(ins != null && !sure && { guess: true }) };
+  const sure = unitWord || own;
+  return { type: 'meal', name: names.find(n => n.toLowerCase() === name.toLowerCase()) || name, ins, t, via: 'ai', ...(L.typed && { typed: L.typed }), ...(ins != null && !sure && { guess: true }), ...(ins != null && sure && (!own || name === CORR) && { unsure: true }) };
 }
 // Sparar en tolkad måltid eller anteckning. Samma id två gånger (ett Telegram-meddelande som läses igen) sparas en gång.
 function addEntry(r, id) {
@@ -1232,7 +1360,7 @@ function removeEntry(id) {
 // tas bort (det är hälsodata), och då även knapparna under frågan.
 // code/codeAt/tries: parkopplingskoden gäller i 15 minuter och för högst 5 felaktiga försök, sedan behövs en ny från Settings
 // (förut gällde den tills någon kopplade in, och vem som helst som kände till boten kunde gissa obegränsat).
-const TF = path.join(DIR, 'telegram.json'), TG0 = { token: '', bot: '', chat: null, who: '', code: '', codeAt: 0, tries: 0, offset: 0, last: [], report: false, sentW: '', sentM: '', fav: true, favSent: false, staleT: 0, stale: true, piw: true, piKey: '', alias: {}, merges: [], mealsSent: false, sameQ: {} };
+const TF = path.join(DIR, 'telegram.json'), TG0 = { token: '', bot: '', chat: null, who: '', code: '', codeAt: 0, tries: 0, offset: 0, last: [], report: false, sentW: '', sentM: '', fav: true, favSent: false, staleT: 0, stale: true, piw: true, piKey: '', bk: 0, alias: {}, merges: [], mealsSent: false, sameQ: {} };
 const CODE_MS = 15 * 6e4, CODE_TRIES = 5;
 const codeOk = () => !!tg.code && Date.now() - (tg.codeAt || 0) < CODE_MS && (tg.tries || 0) < CODE_TRIES;
 const newCode = () => ({ code: String(crypto.randomInt(10000000, 100000000)), codeAt: Date.now(), tries: 0 });
@@ -1441,7 +1569,7 @@ async function tgUnits(ins, id) {
   // Kontrollen görs alltid, också när man rättar en gissad dos: förut gick "75" efter "Did you take 70 units?" igenom
   // utan varning (granskningen 2026-12-01)
   const p = { ...tgPending, ins }, chk = doseCheck(p.name, ins, readDb(), p.t, p.also);
-  tgPending = null; if (p.nonce) answered(p.nonce); return tgLogged(p, id, p.late, chk);
+  tgPending = null; if (p.nonce) { answered(p.nonce); if (p.confirm) dropSame([p.nonce]); } return tgLogged(p, id, p.late, chk);
 }
 // Frågor som redan besvarats (nonce), de 20 senaste. Ett andra tryck på samma knapp (dubbeltryck, eller knappen efter
 // ett skrivet svar) fick förut svaret "nothing was logged … send the meal again", fast måltiden redan var loggad, så
@@ -1456,9 +1584,30 @@ async function tgMeal(r, id, late) {
   if (r.type === 'meal' && r.ins > 100) return tgSay('That dose seems too high. Send it again with the number of units.');
   // En gissad dos (ett tal utan enhet, "2 skivor bröd") frågas fortfarande om, så att boten aldrig sparar en gissning.
   // En ovanlig dos eller en möjlig dubblett loggas direkt med en varning och Undo.
-  if (r.type === 'meal' && r.guess) { tgPending = { ...r, confirm: true, at: Date.now(), late }; return tgSay(`${he(`Did you take ${r.ins} ${r.ins === 1 ? 'unit' : 'units'} for ${r.name}?`)} Reply <b>yes</b> to log it, or send the right number of units.`); }
+  // En ny rätt, eller en text som säger att dosen inte är tagen, får ett tryck till (confirmWhy).
+  const why = r.type === 'meal' && r.guess ? 'guess' : confirmWhy(r); if (why) return askConfirm(r, why, late);
   const chk = r.type === 'meal' && doseCheck(r.name, r.ins, readDb(), r.t, r.also);
   tgPending = null; return tgLogged(r, id, late, chk);
+}
+
+// Frågan före loggningen, med knapparna Log it och Don't log. Den ligger i tg.sameQ som "Same as …?", så att knapparna
+// fungerar i ett dygn och efter en omstart. Samma måltid skickad igen ersätter den gamla frågan.
+async function askConfirm(r, why, late) {
+  const meal = r.type === 'meal', key = q => norm(String(q.type === 'meal' ? q.name : q.kind + q.text)), nonce = 'q' + crypto.randomBytes(3).toString('hex');
+  dropSame(Object.entries(tg.sameQ || {}).filter(([, p]) => p && p.confirm && key(p) === key(r)).map(([k]) => k));
+  tgPending = { ...r, confirm: true, at: Date.now(), nonce, late }; tg.sameQ = { ...(tg.sameQ || {}), [nonce]: tgPending }; pruneSame(); saveTg();
+  const chk = meal && doseCheck(r.name, r.ins, readDb(), r.t, r.also);
+  const ask = why === 'guess' ? `${he(`Did you take ${r.ins} ${r.ins === 1 ? 'unit' : 'units'} for ${r.name}?`)} Tap <b>Log it</b>, or send the right number of units.`
+    : `${why === 'new' ? 'A new meal. Is this right?' : why === 'doubt' ? 'This reads like something that has not happened, or should not be logged. Log it anyway?' : 'I\'m not sure I read that right. Is this what you mean?'}\n${describe(r)}${meal ? '\n<i>Another dose? Send the number of units.</i>' : ''}`;
+  const sent = await tgSay(ask + (chk ? `\n⚠ ${he(chk)}` : ''), { reply_markup: { inline_keyboard: [[{ text: '✓ Log it', callback_data: `a:${nonce}:y` }, { text: '✕ Don\'t log', callback_data: `a:${nonce}:x` }]] } }), q = tg.sameQ && tg.sameQ[nonce];
+  if (sent && sent.message_id && q) { q.mid = sent.message_id; saveTg(); }
+  return sent;
+}
+// Svaret: en annan fråga som är öppen ligger kvar. Frågan tas bort först när måltiden är loggad, som sameAnswer.
+async function confirmAnswer(p, yes, id) {
+  if (yes) await tgLogged(p, id, p.late, p.type === 'meal' && doseCheck(p.name, p.ins, readDb(), p.t, p.also));
+  else await tgSay('OK, nothing was logged.');
+  dropSame([p.nonce]); answered(p.nonce);
 }
 
 // ---------- Rätterna: /all, sökning, "Same as …?" och "Count as one" ----------
@@ -1613,7 +1762,7 @@ async function askSame(r, late) {
 function pickSame(p, pick) {
   const { cands, fresh } = p.same, r = { ...p }; delete r.same; delete r.nonce; delete r.at; delete r.late; delete r.mid;
   const list = dishes(readDb()).map(d => d.name), has = n => list.find(x => norm(x) === norm(String(n)));
-  if (pick === 'n') r.name = fresh;
+  r.picked = true; if (pick === 'n') r.name = fresh;
   else {
     // Frågan kan vara ett dygn gammal: har rätten bytt namn eller räknats ihop med en annan sedan dess (Rename, Count as
     // one) gäller det nya namnet, så att ett sent tryck inte tar tillbaka det gamla som en egen rätt
@@ -1627,7 +1776,7 @@ function pickSame(p, pick) {
   return r;
 }
 // Vad en öppen fråga heter, för meddelandet när ett sent tryck på "Same as …?" fick ställa en ny fråga i stället
-const askName = p => p.edit === 'dose' ? 'Change dose' : p.edit === 'time' ? 'Change time' : p.rename ? 'Rename' : p.confirm ? 'the dose check' : p.same ? null : 'How many units?';
+const askName = p => p.edit === 'dose' ? 'Change dose' : p.edit === 'time' ? 'Change time' : p.rename ? 'Rename' : p.confirm ? 'Log it?' : p.same ? null : 'How many units?';
 // p: frågan (tgPending när man svarar med text, tg.sameQ när man trycker). Den tas bort först när måltiden är loggad
 // (eller nästa fråga ställd), så att ett fel på vägen inte gör knapparna obrukbara.
 // En annan fråga som är öppen (Change dose, Rename, How many units?) ligger kvar. Behöver svaret en egen fråga (dosen
@@ -1644,7 +1793,8 @@ async function sameAnswer(p, pick, id) {
 
 // /all och sökningen: en lista med en knapp per rätt (ett tryck loggar den), 8 åt gången. Listan ligger kvar i minnet
 // (de 10 senaste) så att knapparna vet vilken rätt de gäller; efter en omstart får man skicka /all igen.
-const PAGE = 8, tgLists = new Map(), qlSame = new Map(); // qlSame: "Same as …?" från textfältet på dashboarden
+const PAGE = 8, tgLists = new Map(), qlSame = new Map(); // qlSame: "Same as …?" och "Log it?" från textfältet på dashboarden (de 20 senaste)
+const keepAsk = r => { const id = crypto.randomBytes(6).toString('hex'); qlSame.set(id, { ...r, at: Date.now() }); for (const k of [...qlSame.keys()].slice(0, Math.max(0, qlSame.size - 20))) qlSame.delete(k); return id; };
 const dayTxt = t => { const k = daysAgo(t), d = new Date(t); return k === 0 ? 'today' : k === 1 ? 'yesterday' : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(d.getFullYear() !== new Date().getFullYear() && { year: 'numeric' }) }); };
 const timesTxt = d => d.n ? `${d.n}× · last ${dayTxt(d.last)}` : 'saved, not logged yet';
 const canMerge = L => L.q && L.items.length >= 2 && L.items.length <= 10;
@@ -1694,9 +1844,6 @@ const keepView = L => ({ text: '🔗 <b>Which name should they all have?</b>\nTh
 // måltider som loggats samma minut).
 const CORR_MS = 5 * 36e5;
 const nextMeal = (m, log) => log.reduce((a, x) => !isCorr(x.name) && x.id !== m.id && x.t > m.t && x.t < a ? x.t : a, Infinity);
-// Hur länge kortet följer en måltid: 5 h, som korrektionerna, så att man ser vad en sen korrektion gjorde och en topp som
-// kommer sent (pizza). Kortare när nästa måltid kommer före, men aldrig under de 3 h som dashboarden använder.
-const mealSpan = (m, log) => Math.max(3 * 36e5, Math.min(CORR_MS, nextMeal(m, log) - m.t));
 function corrAfter(m, log) {
   if (isCorr(m.name) || log.some(x => !isCorr(x.name) && x.t === m.t && x.id > m.id)) return [];
   const next = nextMeal(m, log);
@@ -1723,7 +1870,7 @@ function mealCard(d, L, i, back) {
   const num = v => Math.round(v * 10) / 10, u = v => Number.isFinite(v) ? `${num(v)} ${num(v) === 1 ? 'unit' : 'units'}` : 'no dose logged';
   const day = (t, wd) => { const n = daysAgo(t); return n === 0 ? 'Today' : n === 1 ? 'Yesterday' : new Date(t).toLocaleDateString('en-GB', { ...(wd && { weekday: 'short' }), day: 'numeric', month: 'short', ...(new Date(t).getFullYear() !== new Date().getFullYear() && { year: 'numeric' }) }).replace(',', ''); };
   // mid: värdet efter 3 h, som visas också när måltiden följs längre än så (först när 3 h har gått)
-  const out = m => { const S = mealSpan(m, db.log), o = outcome(m.t, treatCut(m.t, db.notes, S), S), a = S >= 3.75 * 36e5 && outcome(m.t); return { ...o, span: S, mid: a && a.done && a.end }; }, low = o => o.lo && o.lo[1] < 70, sum = cs => cs.reduce((a, c) => a + (Number.isFinite(c.ins) ? c.ins : 0), 0);
+  const fol = follow(db), out = m => { const o = fol(m), a = o.span >= 3.75 * 36e5 && outcome(m.t); const mid = a && a.done && a.end; return { ...o, mid, ...(mid && o.done && o.end && o.end[0] - mid[0] <= 20 * 6e4 && { end: mid }) }; }, low = o => o.lo && o.lo[1] < 70, sum = cs => cs.reduce((a, c) => a + (Number.isFinite(c.ins) ? c.ins : 0), 0);
   // Korrektionerna för sig, aldrig ihopräknade med måltidens dos: "8 units (7 + 1 correction)" lästes som att man tog
   // 8 till maten (användarens önskemål 2026-12-12)
   const corr = cs => { const c = cs.filter(x => Number.isFinite(x.ins)); return c.length ? `${u(sum(c))} (${c.length === 1 ? 'correction' : c.length + ' corrections'})` : ''; };
@@ -1735,8 +1882,8 @@ function mealCard(d, L, i, back) {
     const v = o.pk && o.b ? [o.b] : [], more = p => p && !v.some(x => x[0] === p[0]) && v.push(p);
     if (o.pk && above(o.pk[1]) && !(o.b && o.pk[1] <= o.b[1])) more(o.pk);
     if (low(o)) more(o.lo);
-    if (o.pk && v.length < 2) more(o.done && (o.end || o.mid) || o.pk);
-    const aft = p => p === o.b ? '' : ' after ' + hmin(Math.max(1, Math.round(((p === o.end ? endT(o, m) : p === o.mid ? at(p, m, 3 * 36e5) : p[0]) - m.t) / 6e4)));
+    if (o.pk && v.length < 2) more(o.done && o.end || o.pk);
+    const aft = p => p === o.b ? '' : ' after ' + hmin(Math.max(1, Math.round(((p === o.end ? endT(o, m) : p[0]) - m.t) / 6e4)));
     return wentTxt(o) + (v.length ? ': ' + v.map((p, j) => mmol(p[1]) + (j === v.length - 1 ? ' mmol/L' : '') + aft(p)).join(' → ') : '');
   };
   const T = [`🍽 <b>${he(d.name)}</b> · ${ts.length ? `eaten ${ts.length === 1 ? 'once' : ts.length + ' times'}` : 'saved, but not logged yet'}`];
@@ -1752,7 +1899,7 @@ function mealCard(d, L, i, back) {
     // Värdet efter 3 h och det sista (5 h), om inte det högsta eller lägsta redan är därifrån
     const free = p => p && ![!atMeal && o.pk, low(o) && o.lo].some(x => x && Math.abs(x[0] - p[0]) <= 5 * 6e4);
     if (free(o.mid)) add(at(o.mid, m, 3 * 36e5), gl(o.mid));
-    if (o.done && free(o.end)) add(endT(o, m), gl(o.end));
+    if (o.done && free(o.end) && !(o.mid && o.end[0] - o.mid[0] <= 5 * 6e4)) add(endT(o, m), gl(o.end));
     for (const c of cs) add(c.t, `💉 ${u(c.ins)} (correction)`);
     T.push('', `<b>Last time: ${day(m.t, true)}</b>`, `💉 ${u(m.ins)}`, ...(corr(cs) ? ['💉 ' + corr(cs)] : []), went(o, m), '', `<b>${hm(m.t)} · Meal</b>`, o.b ? gl(o.b, atMeal && hi) : '🩸 no reading', `💉 ${u(m.ins)}`);
     let was = 0;
@@ -1938,6 +2085,7 @@ async function tgHandle(u) {
     if ('lpojtnkcre'.includes(act || '-')) return tgListTap(q, act, id, answer);
     if (act === 'a') { // "Same as …?": gäller i ett dygn (tg.sameQ), och knapparna tas bort när måltiden är loggad
       const [nonce, pick] = id.split(':'), p = tg.sameQ && tg.sameQ[nonce], ok = !!p && Date.now() - p.at < SAME_MS;
+      if (ok && p.confirm) { if (!/^[yx]$/.test(pick)) return answer(''); await answer(''); await confirmAnswer({ ...p, nonce }, pick === 'y', 'tg' + u.update_id); return stripKb(q.message.message_id); }
       if (ok && !(pick === 'n' || (/^\d$/.test(pick) && +pick < p.same.cands.length))) return answer('');
       if (!ok && !p && tgDone.has(nonce)) { await answer(''); await tgSay(ANSWERED); return stripKb(q.message.message_id); }
       await answer('');
@@ -2037,10 +2185,10 @@ async function tgHandle(u) {
       if (/^(no|nej|n|new|ny|nytt|new meal|ny rätt|nope)$/i.test(text)) return sameAnswer(tgPending, 'n', 'tg' + u.update_id);
       if (unitsReply(text) !== null) return tgSay('First tap <b>Same</b> or <b>New meal</b> above (or reply <i>yes</i> or <i>no</i>).');
     } else {
-      if (tgPending.confirm && /^(yes|ja|j|y|ok)$/i.test(text)) { const p = tgPending; tgPending = null; return tgLogged(p, 'tg' + u.update_id, p.late, doseCheck(p.name, p.ins, readDb(), p.t, p.also)); }
+      if (tgPending.confirm && /^(yes|ja|j|y|ok|japp|jepp|no|nej|n|nope)[.!]?$/i.test(text)) return confirmAnswer(tgPending, /^(y|j|o)/i.test(text), 'tg' + u.update_id);
       // Ett tal, gärna med enhet eller insulinnamn ("5,5 enheter", "5.5e", "6 units", "4 enheter fiasp"). Förut godtogs bara
       // ett ensamt tal, så "5,5 enheter" efter en favorit gick vidare som ett nytt meddelande och blev en korrigeringsdos.
-      const n = unitsReply(text); if (n !== null) return tgUnits(n, 'tg' + u.update_id);
+      const n = tgPending.type === 'meal' ? unitsReply(text) : null; if (n !== null) return tgUnits(n, 'tg' + u.update_id);
     }
   }
   // Ett ensamt ja/nej utan öppen fråga (t.ex. efter att frågan gått ut) är ingen rätt. Förut blev "ja" en måltid "Ja".
@@ -2048,7 +2196,7 @@ async function tgHandle(u) {
   // ingen fråga finns.
   if (/^(ja|nej|yes|no|j|n|y|nope|japp|jepp|same|samma)[.!]?$/i.test(text)) return tgSay(
     tgPending && tgPending.type === 'meal' && !tgPending.confirm && !tgPending.same && Date.now() - tgPending.at < ASK_MS ? 'Reply with the number of units, or 0 if you took none.'
-    : Object.keys(tg.sameQ || {}).length ? 'Answer that question with the buttons under it: <b>Same</b> or <b>New meal</b>.'
+    : Object.keys(tg.sameQ || {}).length ? 'Answer that question with the buttons under it.'
     : 'There is no open question right now. Send the meal again, for example <i>pizza 7,5 enheter</i>.');
   const r = await interpret((text.startsWith(FAV) ? text.slice(FAV.length) : text).slice(0, 300), m.date * 1000);
   if (NOLOG.has(r.type)) return tgSay(noLogText(r, true));
@@ -2409,7 +2557,7 @@ server.listen(PORT, HOST, () => {
   // bg: ett fel i en timer skrivs ut men stoppar aldrig servern (förut avslutade t.ex. ett fullt minneskort den)
   const bg = f => () => { try { Promise.resolve(f()).catch(e => console.error(f.name + ':', e)); } catch (e) { console.error(f.name + ':', e); } };
   bg(tick)(); setInterval(bg(tick), 6e4); tgLoop(); startOllama();
-  setInterval(bg(reportTick), 6e4); setTimeout(bg(reportTick), 5e3); setInterval(bg(staleTick), 6e4); setInterval(bg(piTick), 5 * 6e4); setTimeout(bg(piTick), 6e4);
+  setInterval(bg(reportTick), 6e4); setTimeout(bg(reportTick), 5e3); setInterval(bg(staleTick), 6e4); setInterval(bg(piTick), 5 * 6e4); setTimeout(bg(piTick), 6e4); setInterval(bg(backupTick), 36e5); setTimeout(bg(backupTick), 12e4);
   // Kommandomenyn i Telegram (/week och /month kom till senare; en bot som kopplades in förut får dem här)
   if (tg.token) tgApi('setMyCommands', { commands: COMMANDS }).catch(() => {});
   // En bot som kopplades in innan favoritknapparna fanns får dem en gång, utan att man behöver skriva /fav
@@ -2455,6 +2603,22 @@ function parsePistatus(txt) {
   return out;
 }
 function dirSize(d) { let n = 0; try { for (const f of fs.readdirSync(d, { withFileTypes: true })) n += f.isFile() ? fs.statSync(path.join(d, f.name)).size : 0; } catch {} return n; }
+// När den senaste backupen gjordes. pc/backup.js på datorn hämtar den och skriver backup-ok.json här när kopian är läst och
+// kontrollerad. Slutar den komma (datorn avstängd, schemat borttaget) syns det, i stället för att upptäckas när den behövs.
+const BACKUP_OLD = 4 * 864e5;
+function lastBackup() {
+  let b; try { b = JSON.parse(fs.readFileSync(path.join(DIR, 'backup-ok.json'), 'utf8')); } catch { return null; }
+  if (!b || !Number.isFinite(b.t)) return null;
+  const days = Math.floor((Date.now() - b.t) / 864e5);
+  return { t: b.t, kept: +b.kept || 0, msg: Date.now() - b.t > BACKUP_OLD ? `no backup for ${days} days` : typeof b.warn === 'string' ? 'backup: ' + b.warn.slice(0, 200) : '' };
+}
+// Ett Telegram-meddelande när backuperna slutat komma och ett när de är igång igen (tg.bk: tiden för den sista som varnats om)
+async function backupTick() {
+  if (DEMO || !tg.token || !tg.chat || tg.piw === false) return;
+  const b = lastBackup(), h = new Date().getHours(), quiet = { disable_notification: h >= 23 || h < 7 }; if (!b) return;
+  if (b.msg && tg.bk !== b.t) { if (await tgSay(`⚠️ <b>${he(b.msg[0].toUpperCase() + b.msg.slice(1))}.</b>\nThe last one was made ${he(whenTxt(b.t))}. Turn on the computer that fetches it, or run <i>node pc/backup.js</i> there.`, quiet)) { tg.bk = b.t; saveTg(); } }
+  else if (!b.msg && tg.bk) { if (await tgSay('✅ The backup works again.', quiet)) { tg.bk = 0; saveTg(); } }
+}
 function appHealth() {
   const now = Date.now(), lt = S.length ? S[S.length - 1][0] : 0, age = lt ? now - lt : null, rows = [], warn = [];
   const ago = ms => ms < 6e4 ? 'just now' : ms < 36e5 ? Math.round(ms / 6e4) + ' min ago' : ms < 864e5 ? Math.round(ms / 36e5) + ' h ago' : Math.round(ms / 864e5) + ' days ago';
@@ -2468,6 +2632,9 @@ function appHealth() {
   if (dbAlert) warn.push(dbAlert);
   rows.push({ k: 'Logged', v: db ? `${db.log.length} meals and doses, ${db.notes.length} notes` : 'the data file could not be read', s: db && !dbAlert ? undefined : 'crit' });
   rows.push({ k: 'Data folder', v: hb(dirSize(DIR)) });
+  const bk = lastBackup();
+  if (!DEMO) rows.push({ k: 'Backup', v: bk ? `${ago(now - bk.t)}, ${bk.kept} kept on the computer` : 'none yet, see pi/README.md', s: bk && !bk.msg ? 'ok' : 'warn' });
+  if (bk && bk.msg) warn.push(bk.msg);
   rows.push({ k: 'Dashboard running', v: `since ${ymd(bootAt)} ${hm(bootAt)}, Node ${process.version}, ${hb(process.memoryUsage().rss)} RAM` });
   return { rows, warn };
 }
@@ -2650,12 +2817,12 @@ function route(req, res, u) {
     const q = u.searchParams, to = +q.get('to') || Infinity, from = Math.max(+q.get('from') || Date.now() - Math.min(+q.get('hours') || 24, 9600) * 36e5, Math.min(to, Date.now()) - 400 * 864e5);
     return send(res, range(from, to + 1)); // to är inklusive
   }
-  // ?since=ms: bara måltider från och med den tiden. Ett utfall ändras inte efter 3 h, så sidan hämtar alla en gång
-  // och därefter bara de senaste varje minut.
+  // ?since=ms: bara måltider från och med den tiden. Ett utfall ändras inte efter 5 h (utom när loggen ändras), så sidan
+  // hämtar alla en gång och därefter bara de senaste varje minut.
   if (u.pathname === '/api/outcomes') {
     const since = +u.searchParams.get('since') || 0;
-    const db = readDb(); // måltider och behandlade känningar, nyckel = id
-    return send(res, Object.fromEntries([...db.log.filter(m => m.t >= since).map(m => [m.id, outcome(m.t, treatCut(m.t, db.notes))]),
+    const db = readDb(), fol = follow(db); // måltider och behandlade känningar, nyckel = id
+    return send(res, Object.fromEntries([...db.log.filter(m => m.t >= since).map(m => [m.id, fol(m)]),
       ...db.notes.filter(n => n.kind === 'Low treated' && n.t >= since).map(n => [n.id, treated(n.t)])]));
   }
   if (u.pathname === '/api/profile') return send(res, profile(Math.min(90, Math.max(1, +u.searchParams.get('days') || 14))));
@@ -2709,8 +2876,10 @@ function route(req, res, u) {
     if (same !== undefined) {
       const p = typeof same === 'string' && qlSame.get(same);
       if (!p || !(Date.now() - p.at < SAME_MS)) return send(res, { error: 'That question has expired. Write it again with the time you ate, e.g. pizza 7.5 units at 19:30.' }, 410);
-      if (!(pick === 'n' || (Number.isInteger(pick) && pick >= 0 && pick < p.same.cands.length))) return send(res, { error: 'bad pick' }, 400);
-      qlSame.delete(same); r = pickSame(p, pick);
+      if (!(p.confirm ? pick === 'y' : pick === 'n' || (Number.isInteger(pick) && pick >= 0 && pick < p.same.cands.length))) return send(res, { error: 'bad pick' }, 400);
+      qlSame.delete(same);
+      if (p.confirm) return send(res, { ok: 1, entry: addEntry(p, 'w' + crypto.randomBytes(6).toString('hex')), via: p.via });
+      r = pickSame(p, pick);
     } else {
       if (typeof text !== 'string' || !text.trim() || text.length > 300) return send(res, { error: 'Type what you ate, e.g. pizza 7.5 units' }, 400);
       r = await interpret(text.trim(), Date.now());
@@ -2720,9 +2889,7 @@ function route(req, res, u) {
       // som i Telegram).
       const sm = sameAs(r);
       if (sm) {
-        const id = crypto.randomBytes(6).toString('hex'); qlSame.set(id, { ...r, same: sm, at: Date.now() });
-        for (const k of [...qlSame.keys()].slice(0, Math.max(0, qlSame.size - 20))) qlSame.delete(k);
-        return send(res, { same: { id, cands: sm.cands, fresh: sm.fresh, ins: r.ins } });
+        return send(res, { same: { id: keepAsk({ ...r, same: sm }), cands: sm.cands, fresh: sm.fresh, ins: r.ins } });
       }
     }
     if (r.type === 'meal' && r.ins == null) return send(res, { need: 'units', name: r.name, t: r.t, via: r.via });
@@ -2730,6 +2897,8 @@ function route(req, res, u) {
     // Långt från den vanliga dosen: logga inte direkt; sidan öppnar dialogen med kontrollen så att man kan rätta eller bekräfta
     const chk = r.type === 'meal' && (r.guess ? `Is ${r.ins} the number of units you took?` : doseCheck(r.name, r.ins, readDb(), r.t, r.also));
     if (chk) return send(res, { check: chk, name: r.name, ins: r.ins, t: r.t, via: r.via });
+    // En ny rätt eller en text som inte säkert är förstådd: ett tryck till, som i Telegram
+    const why = confirmWhy(r); if (why) return send(res, { confirm: { id: keepAsk({ ...r, confirm: true }), why, t: r.t, ...(r.type === 'meal' ? { name: r.name, ins: r.ins } : { kind: r.kind, text: r.text, dur: r.dur }) } });
     send(res, { ok: 1, entry: addEntry(r, 'w' + crypto.randomBytes(6).toString('hex')), via: r.via });
   });
   // Telegram-boten: koppla in med en token från @BotFather, länka chatten med en kod, koppla bort
@@ -2779,11 +2948,13 @@ function route(req, res, u) {
     return send(res, { ...w, q: w.days.length ? quarters(w.days[0][0], n) : [], prof: profileRange(n - W, n), parts: { cur: dayParts(n - W, n), prev: dayParts(n - 2 * W, n - W) } });
   }
   if (u.pathname === '/api/year') return send(res, yearly());
-  // Kurvan efter en måltid (spökkurvorna i detaljvyn): [minuter efter måltiden, mg/dL] från 4 min före till 3 h efter,
+  // Kurvan efter en måltid (spökkurvorna i detaljvyn): [minuter efter måltiden, mg/dL] från 4 min före och så länge måltiden
+  // följs (follow),
   // högst ett värde var 3:e minut (luckor och kvartsvärden från LibreLinkUp blir kvar som de är). ?ids=a,b,c (högst 20).
   if (u.pathname === '/api/curves') {
     const ids = new Set(String(u.searchParams.get('ids') || '').split(',').filter(Boolean).slice(0, 20)), o = {};
-    for (const m of readDb().log) if (ids.has(m.id)) { let lt = -Infinity; o[m.id] = range(m.t - 4 * 6e4, m.t + 3 * 36e5 + 1).filter(([t]) => t - lt >= 3 * 6e4 && (lt = t, true)).map(([t, v]) => [Math.round((t - m.t) / 6e4), v]); }
+    const db = readDb(), fol = follow(db);
+    for (const m of db.log) if (ids.has(m.id)) { let lt = -Infinity; o[m.id] = range(m.t - 4 * 6e4, m.t + fol(m).span + 1).filter(([t]) => t - lt >= 3 * 6e4 && (lt = t, true)).map(([t, v]) => [Math.round((t - m.t) / 6e4), v]); }
     return send(res, o);
   }
   if (u.pathname === '/api/month') {
@@ -2808,45 +2979,51 @@ function route(req, res, u) {
     // Svarets språk i content-language, så att sidan kan sätta lang på svaret (skärmläsare läser svenska med svensk röst)
     const head = { 'content-type': 'text/plain; charset=utf-8', 'content-language': lang, 'cache-control': 'no-store', ...SEC };
     if (lowQ(q)) { res.writeHead(200, head); return res.end(LOW_NO(lang === 'sv')); }
-    if (doseQ(q)) { res.writeHead(200, head); return res.end(DOSE_NO(lang === 'sv')); }
-    msgs[msgs.length - 1] = { role: 'user', content: q + REMIND };
+    // Utan verb låter 'Hur mycket insulin i helgen?' som en dosfråga, men en period som har varit kan bara gälla loggen
+    const past = askPeriods(q, Date.now(), true), gone = past.length > 0 && past.every(p => !p.day || p.from < new Date().setHours(0, 0, 0, 0)) && /^\s*(?:hur mycket|hur många|how much|how many)(?![\p{L}])/iu.test(q) && !/(?<![\p{L}])(?:should|shall|must|need|would|can|could|for|ska|skall|bör|borde|måste|behöv\p{L}*|skulle|kan|till|nu|now)(?![\p{L}])/iu.test(q);
+    if (!gone && doseQ(q)) { res.writeHead(200, head); return res.end(DOSE_NO(lang === 'sv')); }
+    // Doser, måltider en viss dag och en viss rätt: servern räknar och skriver det själv, först i svaret (logAnswer). Räcker
+    // det ("hur mycket insulin tog jag igår?") behövs ingen AI. Annars kommenterar AI:n blodsockret under, utan att ha sett
+    // doserna. Är AI:n inte igång visas det från loggen ändå.
+    const sv = lang === 'sv', prevQ = msgs.slice(0, -1).filter(m => m.role === 'user').map(m => m.content).pop(), LA = logAnswer(q, prevQ, Date.now(), sv);
+    const own = LA && `**${sv ? 'Från din logg' : 'From your log'}**\n${LA.text}`;
+    if (LA && LA.only) { res.writeHead(200, head); return res.end(own); }
+    // Tidigare svar skickas med utan det som stod om doser (frågorna är användarens egna och ändras inte)
+    const hist = msgs.slice(0, -1).map(m => m.role === 'user' ? m : { ...m, content: sentences(m.content).filter(x => !AI_INS.test(x)).join('').trim() || '(answered from the log)' });
+    const ask = [...hist, { role: 'user', content: q + (LA ? `\n\n(The app has already shown the user ${LA.what}. Don't repeat that list. Add what the glucose data shows about the question.)` : '') + periodFacts(q, prevQ, Date.now()) + REMIND }];
     // Sidan stängd: sluta generera. Högst 3 minuter per svar, så att en Ollama som hänger inte håller anslutningen öppen.
     const ac = new AbortController(); res.on('close', () => { if (!res.writableFinished) ac.abort(); });
     const signal = AbortSignal.any([ac.signal, AbortSignal.timeout(18e4)]);
+    if (own) { res.writeHead(200, head); res.write(own); }
     let r;
-    try { r = await ollama({ stream: true, options: { temperature: 0.5 }, messages: [{ role: 'system', content: ASK + aiContext() }, ...msgs] }, signal); }
-    catch (e) { return send(res, { error: aiErr(e) }, 503); }
-    res.writeHead(200, head);
-    // Texten skickas mening för mening, och varje mening kontrolleras först (adviceOut): ser den ut som ett dosförslag
-    // stoppas svaret där, med en förklaring. Förut skyddade bara instruktionen till modellen, som inte alltid följs.
-    let held = '', stopped = false, said = '';
+    try { r = await ollama({ stream: true, options: { temperature: 0.3 }, messages: [{ role: 'system', content: ASK + aiContext() }, ...ask] }, signal); }
+    catch (e) { return own ? res.end(`\n\n(${aiErr(e)})`) : send(res, { error: aiErr(e) }, 503); }
+    if (!own) res.writeHead(200, head);
+    // Texten skickas mening för mening. En mening om insulin eller vad man ska ta eller äta tas bort (offTopic), och resten
+    // av svaret fortsätter. Förut stoppades hela svaret vid den första.
+    let held = '', cut = 0, said = false; const endRe = new RegExp(`\\n|${SENT_END} `, 'giu');
     const flush = all => {
-      const ends = [...held.matchAll(/\n|(?<!(?:^|[^\p{L}])(?:kl|ca|t\.ex|bl\.a|e\.g|i\.e|vs|approx))[.!?] /giu)], k = all ? held.length : ends.length ? ends[ends.length - 1].index + 1 : 0;
+      const ends = [...held.matchAll(endRe)], k = all ? held.length : ends.length ? ends[ends.length - 1].index + 1 : 0;
       if (k <= 0) return;
-      const out = held.slice(0, k);
-      if (out.split(/(?<=\n|(?<!(?:^|[^\p{L}])(?:kl|ca|t\.ex|bl\.a|e\.g|i\.e|vs|approx))[.!?](?=\s))/iu).some(x => adviceOut(x) && !logLine(x, readDb().log))) {
-        stopped = true; ac.abort();
-        // Stoppades redan första meningen finns inget före, så "resten" vore obegripligt
-        const first = !said.trim();
-        res.write((first ? '' : '\n\n') + (lang === 'sv' ? (first ? '(Svaret' : '(Resten av svaret') + ' visas inte, eftersom det såg ut som ett dosråd. Appen ger aldrig dosråd; prata med ditt diabetesteam.)' : (first ? '(The answer' : '(The rest of the answer') + ' is not shown because it looked like dose advice. The app never gives dosing advice; talk to your diabetes team.)'));
-        return;
-      }
-      res.write(fixDays(out)); said += out; held = held.slice(k);
+      const keep = sentences(held.slice(0, k)).filter(x => !offTopic(x) || (cut++, false)).join(''); held = held.slice(k);
+      if (!said && !keep.trim()) return;
+      if (!said) { said = true; if (own) res.write(`\n\n**${sv ? 'Kommentar från AI:n' : 'Comment from the AI'}**\n`); res.write(fixDays(keep.trimStart())); } else res.write(fixDays(keep));
     };
     try { // Ollama skickar en JSON-rad per bit text
       const dec = new TextDecoder(); let buf = '';
       for await (const chunk of r.body) {
         buf += dec.decode(chunk, { stream: true }); let i;
-        while ((i = buf.indexOf('\n')) >= 0 && !stopped) {
+        while ((i = buf.indexOf('\n')) >= 0) {
           const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1); if (!line) continue;
           const j = JSON.parse(line); if (j.message && j.message.content) { held += j.message.content; flush(false); }
           if (j.error) { flush(true); res.write('\n\n(' + j.error + ')'); } if (j.done) logTokens('ask', j);
         }
-        if (stopped) break;
       }
-      if (!stopped) flush(true);
-      if (!stopped && new RegExp(O_INS, 'iu').test(said)) res.write('\n\n' + DOSE_NOTE(lang === 'sv'));
-    } catch (e) { if (!stopped && !ac.signal.aborted) { console.error(e.message); res.write('\n\n(' + (e.name === 'TimeoutError' ? 'The answer took too long and was stopped.' : 'The answer was cut off.') + ')'); } }
+      flush(true);
+      // Sägs alltid när något togs bort, så att ett svar som ser avhugget ut går att förstå
+      if (cut && said) res.write('\n\n' + (sv ? '(Något om insulin eller behandling togs bort. AI:n ger aldrig råd om det.)' : '(Something about insulin or treatment was removed. The AI never gives advice about that.)'));
+      else if (!said && !own) res.write(sv ? 'AI:n svarar inte på frågor om insulin eller behandling. Fråga efter det du har loggat, till exempel "Hur mycket insulin tog jag igår?", så räknar appen ut det ur din logg.' : 'The AI does not answer questions about insulin or treatment. Ask for what you have logged, for example "How much insulin did I take yesterday?", and the app works it out from your log.');
+    } catch (e) { if (!ac.signal.aborted) { console.error(e.message); res.write('\n\n(' + (e.name === 'TimeoutError' ? 'The answer took too long and was stopped.' : 'The answer was cut off.') + ')'); } }
     res.end();
   });
   file(req, res, 'index.html', 'text/html; charset=utf-8');
