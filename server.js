@@ -1582,15 +1582,15 @@ function mealCard(d, L, i, back) {
   const T = [`🍽 <b>${he(d.name)}</b>`, ts.length ? `Eaten ${ts.length === 1 ? 'once' : ts.length + ' times'}` : 'Saved, but not logged yet'];
   if (ts.length) {
     const m = ts[0], o = out(m), cs = corrAfter(m, db.log);
-    T.push('', `<b>LAST TIME</b> · ${day(m.t)}`, wentTxt(o), '', '💉 <b>Insulin</b>', `Meal: <b>${u(m.ins)}</b>`);
+    T.push('', `<b>LAST TIME</b> · ${day(m.t)}`, wentTxt(o), '', '💉 <b>Insulin</b>', `Glucose at the meal: ${o.b ? g(o.b) + ' mmol/L' : 'no reading'}`, `Meal: <b>${u(m.ins)}</b>`);
     // En rad per korrektion, med hur långt efter måltidens dos den togs
     const later = c => { const n = Math.round((c.t - m.t) / 6e4); return n ? hmin(n) + ' later' : 'at the same time'; };
     if (cs.length) T.push(...cs.map(c => `Correction: <b>${u(c.ins)}</b> at ${hm(c.t)} (${later(c)})`), `Total: <b>${u((Number.isFinite(m.ins) ? m.ins : 0) + sum(cs))}</b>`);
-    T.push('', '🩸 <b>Glucose</b> (mmol/L)', `At the meal: ${o.b ? g(o.b) : 'no reading'}`);
-    if (o.pk) T.push(`Highest: ${g(o.pk)}${o.pk[0] > m.t ? ' ' + aft(o.pk, m) : ''}`);
+    // Värdet vid måltiden står ovanför dosen (användarens önskemål 2026-12-12), här det som hände sedan
+    if (o.pk) T.push('', '🩸 <b>Glucose after</b> (mmol/L)', `Highest: ${g(o.pk)}${o.pk[0] > m.t ? ' ' + aft(o.pk, m) : ''}`);
     if (o.lo && o.lo[1] < 70) T.push(`Lowest: ${g(o.lo)} ${aft(o.lo, m)}`);
     if (o.done && o.end) T.push(`${endAft(o, m).replace('after', 'After')}: ${g(o.end)}`);
-    if (!o.done) T.push('<i>Less than 3 hours ago, so this can still change.</i>');
+    if (!o.done) T.push('', '<i>Less than 3 hours ago, so this can still change.</i>');
   }
   const old = ts.slice(1, 1 + EARLIER);
   if (old.length) T.push('', '<b>EARLIER TIMES</b>');
