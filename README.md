@@ -4,7 +4,8 @@ En egen dashboard för typ 1-diabetes med en FreeStyle Libre-sensor. Den hämtar
 och visar kurvan med måltider, insulin och anteckningar. Varje måltid följs i tre timmar (start → topp, och en
 känning om det blev en), och veckan, månaden och året sammanfattas. Måltider loggas med egna ord i dashboarden
 eller via en egen Telegram-bot. En lokal AI (Ollama) tolkar texten och svarar på frågor om datan, utan att något
-lämnar hemmet.
+lämnar hemmet. Skriver man `/pizza` till boten svarar den med hur många enheter man tog de senaste gångerna och hur
+blodsockret gick; bara då, och i sammanfattningar man själv slagit på eller bett om, går glukosvärden via Telegram.
 
 **Prova demon:** https://gianttoaster.github.io/glucose/ (en påhittad person, körs helt i webbläsaren, inget sparas).
 

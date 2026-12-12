@@ -10,8 +10,9 @@
 // Write what you ate or did: type "pizza 7,5 enheter" or "promenad 45 min" in the box at the top of the dashboard, or send it
 //    to your own Telegram bot from your phone (Settings > Telegram shows how to create and connect it). The computer
 //    fetches the messages itself, so nothing is opened in the router, and messages wait at Telegram for up to 24 h if
-//    the computer is off. Only the meal texts pass through Telegram, never glucose readings. A weekly and monthly summary
-//    (time in range, lows, average) is sent only if you turn it on under Settings > Telegram, or ask with /week or /month.
+//    the computer is off. Only the meal texts pass through Telegram, and glucose values only when you ask: /pizza shows
+//    what you took for pizza and how glucose went after it. A weekly and monthly summary (time in range, lows, average)
+//    is sent only if you turn it on under Settings > Telegram, or ask with /week or /month.
 //
 // Local AI (Insights tab and reading what you type): install Ollama and a model, e.g.  ollama pull gemma4:12b
 //    Uses a gemma model if one is installed. OLLAMA_MODEL picks another, OLLAMA_URL points to another address.
@@ -1081,7 +1082,8 @@ function removeEntry(id) {
 // ---------- Telegram: logga genom att skriva till en egen bot ----------
 // Datorn hämtar meddelandena själv (long polling), så inget öppnas i routern. Bara den chatt som parkopplats med
 // koden från Settings får logga; alla andra ignoreras. Token och chatt sparas i data/telegram.json.
-// Inga glukosvärden skickas till Telegram, bara bekräftelser på det du själv skrivit.
+// Glukosvärden skickas till Telegram bara när man själv söker upp en rätt (mealCard, 2026-12-12), annars bara
+// bekräftelser på det du själv skrivit.
 // report: veckorapport söndag kväll och månadsrapport den 1:a (av från början, eftersom den skickar siffror via Telegram).
 // sentW/sentM: när den senast skickades, så att en omstart samma kväll inte skickar den två gånger.
 // fav: favoritknapparna under skrivfältet (på från början, /nofav stänger av). favSent: en bot som kopplades in innan
@@ -1151,8 +1153,8 @@ const tgSay = (text, extra = {}) => {
 // och en rad för att rätta ett skrivfel med ett tryck: Change dose (bara måltider) och Change time
 const buttons = (id, save, meal = true) => ({ reply_markup: { inline_keyboard: [[{ text: 'Undo', callback_data: 'u:' + id }, ...(save ? [{ text: 'Save to Meals', callback_data: 's:' + id }] : [])],
   [...(meal ? [{ text: '✏️ Change dose', callback_data: 'v:' + id }] : []), { text: '🕒 Change time', callback_data: 'w:' + id }]] } });
-const HELP = 'Tell me what you ate and how much insulin you took, for example:\n<i>pizza 7,5 enheter</i>\n<i>gröt 4e för 20 min sen</i>\n<i>kebab 6 units at 19:30</i>\nAn earlier day: <i>tacos 6 e i måndags kl 18</i>, <i>lasagne 5 e 1/12 halv sju</i>.\n\nInsulin without food: <i>1,5 enheter ingen mat</i>.\nNotes work too: <i>promenad 45 min</i>, <i>två öl</i>.\n/undo removes the last thing you logged. The buttons under each log change the dose or the time.\n/fav puts the meals you log most as buttons under the text field.\n/all lists everything you\'ve logged, tap one to log it again. Search with / and a word: <i>/kyckling</i>. <b>Count as one</b> joins meals you wrote in different ways, and <b>Rename</b> changes a name.\n/week and /month send a summary of your numbers.';
-const COMMANDS = [{ command: 'fav', description: 'Buttons for the meals you log most' }, { command: 'all', description: 'Everything you have logged. Search: /kyckling' }, { command: 'undo', description: 'Remove the last thing you logged' }, { command: 'week', description: 'Summary of the last 7 days' }, { command: 'month', description: 'Month in review' }, { command: 'help', description: 'How to log' }];
+const HELP = 'Tell me what you ate and how much insulin you took, for example:\n<i>pizza 7,5 enheter</i>\n<i>gröt 4e för 20 min sen</i>\n<i>kebab 6 units at 19:30</i>\nAn earlier day: <i>tacos 6 e i måndags kl 18</i>, <i>lasagne 5 e 1/12 halv sju</i>.\n\nInsulin without food: <i>1,5 enheter ingen mat</i>.\nNotes work too: <i>promenad 45 min</i>, <i>två öl</i>.\n/undo removes the last thing you logged. The buttons under each log change the dose or the time.\n/fav puts the meals you log most as buttons under the text field.\n<b>Look up a meal</b> with / and a word, like <i>/kyckling</i>: how many units you took, how your glucose went, and a button to log it again.\n/all lists everything you\'ve logged. <b>Count as one</b> joins meals you wrote in different ways, and <b>Rename</b> changes a name.\n/week and /month send a summary of your numbers.';
+const COMMANDS = [{ command: 'fav', description: 'Buttons for the meals you log most' }, { command: 'all', description: 'Everything you have logged. Look up one: /kyckling' }, { command: 'undo', description: 'Remove the last thing you logged' }, { command: 'week', description: 'Summary of the last 7 days' }, { command: 'month', description: 'Month in review' }, { command: 'help', description: 'How to log' }];
 
 // ---------- Rapporter i Telegram: veckan och månaden i text ----------
 // Bara siffror som redan visas på dashboarden. Staplarna är tecken (█░) i en <pre>, så att de står rakt i Telegram.
@@ -1517,7 +1519,7 @@ function listView(L) {
   const items = all.slice(from, from + PAGE), many = n => `${n} ${n === 1 ? 'meal' : 'meals'}`;
   const text = [L.q ? `🔎 <b>${many(all.length)} matching “${he(L.q)}”</b>` : `🍽 <b>Everything you've logged</b> · ${many(all.length)}`, '',
     ...items.map((d, i) => `${from + i + 1}. <b>${he(d.name)}</b> · ${timesTxt(d)}`), '',
-    `<i>Tap one to log it.${pages > 1 ? ` Page ${page + 1} of ${pages}.` : ''}${canMerge(L) ? ' Same meal under different names? Tap Count as one.' : L.q && all.length > 10 ? ' Add a word to the search to count meals as one.' : !L.q && all.length > PAGE ? ' Search with / and a word: /kyckling' : ''}</i>`].join('\n');
+    `<i>Tap one to see how it went or log it.${pages > 1 ? ` Page ${page + 1} of ${pages}.` : ''}${canMerge(L) ? ' Same meal under different names? Tap Count as one.' : L.q && all.length > 10 ? ' Add a word to the search to count meals as one.' : !L.q && all.length > PAGE ? ' Search with / and a word: /kyckling' : ''}</i>`].join('\n');
   const kb = items.map((d, i) => [{ text: `${from + i + 1}. ${d.name}`.slice(0, 64), callback_data: `p:${L.id}:${from + i}` }]);
   const nav = [...(page > 0 ? [{ text: '‹ Back', callback_data: `l:${L.id}:${page - 1}` }] : []), ...(page < pages - 1 ? [{ text: 'More ›', callback_data: `l:${L.id}:${page + 1}` }] : [])];
   if (nav.length) kb.push(nav);
@@ -1548,11 +1550,71 @@ const pickView = L => ({ text: '🔗 <b>Which of these are the same meal?</b>\nT
 const keepView = L => ({ text: '🔗 <b>Which name should they all have?</b>\nThe older logs get that name, and everything counts them as one meal.',
   reply_markup: { inline_keyboard: [...[...L.sel].sort((a, b) => a - b).map(i => [{ text: L.items[i].name.slice(0, 64), callback_data: `k:${L.id}:${i}` }]),
     [{ text: '‹ Back', callback_data: `j:${L.id}` }, { text: 'Cancel', callback_data: `c:${L.id}` }]] } });
-async function tgMeals(q) {
+// ---------- En rätt: vad man tog och hur blodsockret gick (användarens önskemål 2026-12-12) ----------
+// Korrektionerna efter en måltid: samma regel som corrAfter på sidan (inom 5 h, före nästa måltid, och på en av två
+// måltider som loggats samma minut).
+const CORR_MS = 5 * 36e5;
+function corrAfter(m, log) {
+  if (isCorr(m.name) || log.some(x => !isCorr(x.name) && x.t === m.t && x.id > m.id)) return [];
+  const next = log.reduce((a, x) => !isCorr(x.name) && x.id !== m.id && x.t > m.t && x.t < a ? x.t : a, m.t + CORR_MS + 1);
+  return log.filter(x => isCorr(x.name) && x.t >= m.t && x.t <= m.t + CORR_MS && x.t < next).sort((a, b) => a.t - b.t);
+}
+// Hur det gick, i ord med en färgprick som på dashboarden: rött = lågt, gult = högt, grönt = i mål
+function wentTxt(o) {
+  const b = o.b && o.b[1], lo = o.lo && o.lo[1], w = [];
+  if (!o.pk) return !o.done ? '⏳ Too early to say' : '⚪ Too few readings to say';
+  const sLow = b && b < 70, sHigh = b && above(b), low = lo && lo < 70;
+  if (sLow) w.push('started low'); else if (sHigh) w.push('started high');
+  if (!sHigh && above(o.pk[1])) w.push('went high');
+  if (low) w.push(lo < 54 ? 'went very low' : 'went low');
+  const t = w.length ? w.join(', then ') : o.done ? 'stayed in range' : 'in range so far';
+  return `${sLow || low ? '🔴' : sHigh || above(o.pk[1]) ? '🟡' : '🟢'} ${t[0].toUpperCase() + t.slice(1)}`;
+}
+// Kortet för en rätt: senaste gången med varje värde på egen rad, sedan de fyra gångerna före. Bara det man själv tog och
+// det som hände, inget förslag på dos. back: "‹ Back" till listan man kom från, annars en knapp till övriga träffar.
+const EARLIER = 4;
+function mealCard(d, L, i, back) {
+  const db = readDb(), k = d.name.toLowerCase(), ts = db.log.filter(m => cleanName(m.name).toLowerCase() === k).sort((a, b) => b.t - a.t);
+  const num = v => Math.round(v * 10) / 10, u = v => Number.isFinite(v) ? `${num(v)} ${num(v) === 1 ? 'unit' : 'units'}` : 'no dose logged';
+  const day = t => { const n = daysAgo(t); return (n === 0 ? 'Today' : n === 1 ? 'Yesterday' : new Date(t).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', ...(new Date(t).getFullYear() !== new Date().getFullYear() && { year: 'numeric' }) }).replace(',', '')) + ' at ' + hm(t); };
+  const out = m => outcome(m.t, treatCut(m.t, db.notes)), g = p => `<b>${mmol(p[1])}</b>`, aft = (p, m) => 'after ' + hmin(Math.round((p[0] - m.t) / 6e4));
+  const endAft = (o, m) => o.end[0] - m.t < 2.75 * 36e5 ? aft(o.end, m) : 'after 3 h', sum = cs => cs.reduce((a, c) => a + (Number.isFinite(c.ins) ? c.ins : 0), 0);
+  const T = [`🍽 <b>${he(d.name)}</b>`, ts.length ? `Eaten ${ts.length === 1 ? 'once' : ts.length + ' times'}` : 'Saved, but not logged yet'];
+  if (ts.length) {
+    const m = ts[0], o = out(m), cs = corrAfter(m, db.log);
+    T.push('', `<b>LAST TIME</b> · ${day(m.t)}`, wentTxt(o), '', '💉 <b>Insulin</b>', `Meal: <b>${u(m.ins)}</b>`);
+    if (cs.length) T.push(`Correction: <b>${u(sum(cs))}</b> at ${cs.map(c => hm(c.t)).join(', ')}`, `Total: <b>${u((Number.isFinite(m.ins) ? m.ins : 0) + sum(cs))}</b>`);
+    T.push('', '🩸 <b>Glucose</b> (mmol/L)', `At the meal: ${o.b ? g(o.b) : 'no reading'}`);
+    if (o.pk) T.push(`Highest: ${g(o.pk)}${o.pk[0] > m.t ? ' ' + aft(o.pk, m) : ''}`);
+    if (o.lo && o.lo[1] < 70) T.push(`Lowest: ${g(o.lo)} ${aft(o.lo, m)}`);
+    if (o.done && o.end) T.push(`${endAft(o, m).replace('after', 'After')}: ${g(o.end)}`);
+    if (!o.done) T.push('<i>Less than 3 hours ago, so this can still change.</i>');
+  }
+  const old = ts.slice(1, 1 + EARLIER);
+  if (old.length) T.push('', '<b>EARLIER TIMES</b>');
+  for (const m of old) {
+    const o = out(m), cs = corrAfter(m, db.log), low = o.lo && o.lo[1] < 70;
+    const v = [o.b && `Start ${g(o.b)}`, o.pk && `highest ${g(o.pk)}`, low && `lowest ${g(o.lo)}`, o.done && o.end && `${endAft(o, m)} ${g(o.end)}`].filter(Boolean).join(' · ');
+    T.push('', day(m.t), `<b>${u(m.ins)}</b>${cs.length ? ` + ${num(sum(cs))} correction` : ''} · ${wentTxt(o)}`, ...(v ? [v[0].toUpperCase() + v.slice(1)] : []));
+  }
+  if (ts.length > 1 + EARLIER) T.push('', `<i>${ts.length - 1 - EARLIER} older ${ts.length - 1 - EARLIER === 1 ? 'time is' : 'times are'} on the dashboard, under Meals.</i>`);
+  const kb = [[{ text: '➕ Log it', callback_data: `o:${L.id}:${i}` }, { text: '✏️ Rename', callback_data: `e:${L.id}:${i}` }]];
+  if (back) kb.push([{ text: '‹ Back to the list', callback_data: `l:${L.id}:${L.page}` }]);
+  else if (L.items.length > 1) kb.push([{ text: `🔎 All ${L.items.length} matches`, callback_data: `l:${L.id}:0` }]);
+  return { text: T.join('\n'), reply_markup: { inline_keyboard: kb } };
+}
+// Svaret på en sökning: kortet direkt när bara en rätt passar eller en heter precis så ("/pizza" när det också finns
+// Kebabpizza), annars listan
+function foundView(q, items) {
+  const L = newList(q, items), ex = items.filter(d => norm(d.name) === norm(q)), one = items.length === 1 ? items[0] : ex.length === 1 ? ex[0] : null;
+  return one ? mealCard(one, L, items.indexOf(one), false) : listView(L);
+}
+// list: /all med eller utan sökord visar alltid listan, där man också slår ihop och byter namn
+async function tgMeals(q, list) {
   const all = dishes(readDb()), items = q ? findDishes(q, all) : all;
   if (!all.length) return tgSay('Nothing logged yet. Write what you ate, for example <i>pizza 7,5 enheter</i>.');
   if (!items.length) return tgSay(`No logged meals match “${he(q)}”. Try another word, or /all for everything. /help shows the commands.`);
-  const v = listView(newList(q, items)); return tgSay(v.text, { reply_markup: v.reply_markup });
+  const v = list || !q ? listView(newList(q, items)) : foundView(q, items); return tgSay(v.text, { reply_markup: v.reply_markup });
 }
 // "Count as one": alla loggningar med de andra namnen (och andra stavningar av namnet man behåller) får namnet man valt.
 // En sparad måltid med ett av de andra namnen byter namn, eller tas bort om den man behåller redan är sparad. Allt som
@@ -1595,17 +1657,17 @@ function unmerge(id) {
   tg.merges = tg.merges.filter(x => x.id !== id); saveTg();
   return r;
 }
-// Knapparna i listan: l = sida, p = logga rätten, j = välj rätter att slå ihop, t = välj/avmarkera, n = vidare till
+// Knapparna i listan: l = sida, p = visa rätten (mealCard), o = logga den, j = välj rätter att slå ihop, t = välj/avmarkera, n = vidare till
 // namnet, k = behåll det namnet, c = avbryt
 async function tgListTap(q, act, arg, answer) {
   const [lid, x] = arg.split(':'), L = tgLists.get(lid), msg = { chat_id: tg.chat, message_id: q.message.message_id };
   const show = v => tgApi('editMessageText', { ...msg, parse_mode: 'HTML', text: v.text, reply_markup: v.reply_markup }).catch(() => {});
   if (!L) return answer('That list has expired. Send /all again.');
   if (act === 'l') { L.page = +x || 0; await answer(''); return show(listView(L)); }
-  if (act === 'p') {
+  if (act === 'p' || act === 'o') {
     const d = L.items[+x], now = d && dishes(readDb()).find(y => y.name.toLowerCase() === d.name.toLowerCase());
     if (!now) return answer('That meal is no longer in the log. Send /all again.');
-    await answer(''); return askUnits({ type: 'meal', name: now.name, t: Date.now(), via: 'list' });
+    await answer(''); return act === 'p' ? show(mealCard(now, L, +x, true)) : askUnits({ type: 'meal', name: now.name, t: Date.now(), via: 'list' });
   }
   if (act === 'j') { if (!canMerge(L)) return answer(''); L.sel = L.sel || new Set(); await answer(''); return show(pickView(L)); }
   if (act === 'c') { L.sel = null; if (tgPending && tgPending.rename) tgPending = null; await answer(''); return show(listView(L)); }
@@ -1703,10 +1765,10 @@ async function tgEditReply(p, text) {
 }
 async function tgHandle(u) {
   const q = u.callback_query;
-  if (q) { // knapparna Undo (u:), Save to Meals (s:), dosen (d:), "Same as …?" (a:), listan (l p j t n k c) och Undo för Count as one (x:)
+  if (q) { // knapparna Undo (u:), Save to Meals (s:), dosen (d:), "Same as …?" (a:), listan (l p o j t n k c) och Undo för Count as one (x:)
     if (!tg.chat || !q.message || q.message.chat.id !== tg.chat) return;
     const [, act, id] = String(q.data || '').match(/^([a-z]):(.+)$/) || [], answer = text => tgApi('answerCallbackQuery', { callback_query_id: q.id, text }).catch(() => {});
-    if ('lpjtnkcre'.includes(act || '-')) return tgListTap(q, act, id, answer);
+    if ('lpojtnkcre'.includes(act || '-')) return tgListTap(q, act, id, answer);
     if (act === 'a') { // "Same as …?": gäller i ett dygn (tg.sameQ), och knapparna tas bort när måltiden är loggad
       const [nonce, pick] = id.split(':'), p = tg.sameQ && tg.sameQ[nonce], ok = !!p && Date.now() - p.at < SAME_MS;
       if (ok && !(pick === 'n' || (/^\d$/.test(pick) && +pick < p.same.cands.length))) return answer('');
@@ -1788,7 +1850,7 @@ async function tgHandle(u) {
     if (name) return askUnits({ name, t: m.date * 1000, via: 'fav' });
   }
   const ml = text.match(/^\/(all|allt|meals|list|search)(?:@\w+)?(?:\s+([\s\S]*))?$/i);
-  if (ml) return tgMeals((ml[2] || '').trim().slice(0, 100));
+  if (ml) return tgMeals((ml[2] || '').trim().slice(0, 100), true);
   if (/^\/week\b/i.test(text)) return tgSay(weekText());
   if (/^\/month\b/i.test(text)) { const list = monthList(), k = mkey(Date.now()); return tgSay(monthText(list.includes(k) && monthCov(k) >= 20 ? k : defaultMonth(list) || k)); }
   if (/^\/undo\b/i.test(text)) {
@@ -1828,7 +1890,7 @@ async function tgHandle(u) {
     // Inte för frågor, hälsningar och ja/nej ("vad åt jag?", "hej", ett sent "ja" på en fråga som gått ut)
     const plain = text.replace(/[?!.]/g, ' ').replace(/\s+/g, ' ').trim();
     const hits = plain.length <= 40 && !plain.startsWith('/') && !NOT_MEAL.test(plain) && !/^(ja|nej|yes|no|j|n|y|nope|japp|jepp|same|samma)$/i.test(plain) && dishToks(plain).length && findDishes(plain, dishes(readDb()));
-    if (hits && hits.length && hits.length <= 20) { const v = listView(newList(plain, hits)); return tgSay(v.text, { reply_markup: v.reply_markup }); }
+    if (hits && hits.length && hits.length <= 20) { const v = foundView(plain, hits); return tgSay(v.text, { reply_markup: v.reply_markup }); }
     return tgSay("I didn't catch a meal or a note there. Try: <i>pizza 7,5 enheter</i>\n/all shows everything you've logged.");
   }
   const late = Date.now() - m.date * 1000 > 10 * 6e4; // >10 min gammalt: datorn var av
@@ -2186,7 +2248,7 @@ server.listen(PORT, HOST, () => {
   // En bot som kopplades in innan favoritknapparna fanns får dem en gång, utan att man behöver skriva /fav
   if (tg.token && tg.chat && !tg.favSent && tg.fav !== false && favKeyboard()) { tg.favSent = true; saveTg(); tgSay('New: your most logged meals are now buttons under the text field. Tap one to log it. /nofav hides them.'); }
   // Samma sak för /all och "Same as …?": ett meddelande en gång
-  if (tg.token && tg.chat && !tg.mealsSent) { tg.mealsSent = true; saveTg(); tgSay("New: /all lists everything you've logged, and / with a word searches: <i>/kyckling</i>. Tap a meal to log it again. Meals you wrote in different ways can be counted as one, and when something you write looks like a meal you've logged before, I ask <i>Same as …?</i>"); }
+  if (tg.token && tg.chat && !tg.mealsSent) { tg.mealsSent = true; saveTg(); tgSay("New: /all lists everything you've logged, and / with a word searches: <i>/kyckling</i>. Tap a meal to see what you took and how your glucose went, or to log it again. Meals you wrote in different ways can be counted as one, and when something you write looks like a meal you've logged before, I ask <i>Same as …?</i>"); }
 });
 
 // "Start with Windows": en liten .cmd i Autostart-mappen som startar servern minimerad i aktivitetsfältet vid inloggning.

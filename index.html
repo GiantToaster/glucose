@@ -329,7 +329,7 @@ p{text-wrap:pretty}.warnq:empty{display:none}.warnq{color:var(--fg)}
 .qlerr{flex-basis:100%;margin:0;font-size:var(--fs-sm);color:var(--high);font-weight:600}.help{flex-basis:100%;font-size:var(--fs-sm);color:var(--mut)}.help summary{cursor:pointer;display:inline-flex;align-items:center;width:max-content;font-weight:500}.help summary:hover{color:var(--fg)}
 .help[open]{padding:10px 12px;border-radius:10px;background:var(--sub);color:var(--fg)}.help[open] summary{margin-bottom:6px;color:var(--mut)}
 .help dl{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 14px;margin:0}.help dt{font-weight:600}.help dd{margin:0}.help i{font-style:normal;font-weight:600}.help p{margin:8px 0 0}
-#lq{width:min(220px,100%);padding:6px 10px}.ahead{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;margin-bottom:6px}
+#lq{width:min(220px,100%);padding:6px 10px}#mq{width:min(280px,100%);padding:8px 10px}@media(max-width:600px){.mqw{flex:1 1 100%}#mq{flex:1;width:auto;min-width:0}#mqn{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}#cmp td.cmpr{display:block;grid-column:1/-1;text-align:left}}.mqw+#mqn{margin-left:auto}.occc{display:block;white-space:nowrap;font-size:var(--fs-xs);color:var(--mut)}.ahead{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;justify-content:space-between;margin-bottom:6px}
 #dlive{color:var(--acc);font-weight:600;white-space:nowrap}input[type=search]::-webkit-search-cancel-button{display:none}
 .skip{position:absolute;left:16px;top:-60px;z-index:30;padding:8px 14px;border-radius:8px;background:var(--fg);color:var(--bg);font-weight:600}.skip:focus{top:8px}.insi .lk{color:var(--acc);font-weight:600;padding:2px 0;text-decoration:underline;text-underline-offset:3px}#aichk{margin-left:6px;padding:2px 10px;font-size:var(--fs-sm)}
 @media(pointer:coarse){.skip{min-height:44px;display:inline-flex;align-items:center}#flow .dft [data-close]{display:none}#flow #ladd{flex:1}#aichk{min-height:44px}.insi .lk{padding:12px 0}.seg button{min-width:44px}.help .keys{display:none}}
@@ -519,6 +519,7 @@ html.locked main>:not(#authf),html.locked .tabbar,html.locked aside,html.locked 
 
 <section class="card panel" id="tab-lib" role="tabpanel" aria-labelledby="t-lib" hidden>
   <h2 class="sr">Meals</h2>
+  <div class="ahead"><label class="lqw mqw"><span class="lab">Search</span><input id="mq" type="search" placeholder="e.g. pizza" autocomplete="off" enterkeyhint="search"></label><span class="mut fine" id="mqn" role="status"></span></div>
   <div class="ph"><div class="seg" id="mseg" role="radiogroup" aria-label="Show"><button data-mv="cmp" class="on" role="radio" aria-checked="true">Compared</button><button data-mv="lib" role="radio" aria-checked="false">Saved<span class="segn" id="libn"></span></button></div>
     <div class="seg" id="cper" role="radiogroup" aria-label="Period"><button data-per="90" class="on" role="radio" aria-checked="true">90 days</button><button data-per="0" role="radio" aria-checked="false">All time</button></div></div>
   <div id="mv-cmp">
@@ -1281,6 +1282,12 @@ function renderLog() {
 // så att en hög start inte skylls på dosen. Samma målområde som statistiken i server.js.
 let cmpPer = 90, cmpAll = false; // cmpAll: visa även måltider som bara räknats en gång
 try { if (localStorage.getItem('cmpPer') === 'all') cmpPer = 0; } catch {}
+// Sökfältet överst i Meals (användarens önskemål 2026-12-12): varje ord ska finnas i namnet, "flask" hittar "Fläsk".
+// Gäller både Compared och Saved.
+const mfold = s => String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, ''), mealQ = () => $('mq').value.trim();
+const mealHit = n => { const s = mfold(n); return mfold(mealQ()).split(/\s+/).every(w => s.includes(w)); };
+const logNames = () => [...new Map(db.log.filter(m => !isCorr(m.name)).map(m => [nkey(m.name), m.name])).values()]; // varje rätt i loggen en gång
+const noHit = () => `<div class="empty">No meal matches “${esc(mealQ())}”. <button data-mqclear>Clear search</button></div>`;
 const inPer = t => !cmpPer || t >= Date.now() - cmpPer * 864e5;
 const hist = name => db.log.filter(m => nkey(m.name) === nkey(name) && inPer(m.t)).map(m => ({ m, o: out[m.id] || {} }))
   .filter(({ o }) => o.done && o.b && o.pk && tIn(o.b[1]));
@@ -1425,7 +1432,9 @@ function pastTimes(m) {
 // Raden under en måltid i Compared: en cell över hela bredden med listan i en .fold (on = redan utfälld)
 const cmpRow = (n, on) => `<tr role="row" class="cmpd"><td role="cell" colspan="6">${foldHtml(occList(n), on)}</td></tr>`;
 function renderCmp() {
-  const names = [...new Map(db.log.filter(m => !isCorr(m.name)).map(m => [nkey(m.name), m.name])).values()];
+  const q = mealQ(), names = logNames().filter(mealHit);
+  $('mqn').textContent = q && mview === 'cmp' ? `${names.length} ${names.length === 1 ? 'meal' : 'meals'}` : '';
+  if (q && !names.length) return setHTML($('cmp'), noHit());
   // Oftast ätna först (förut högsta toppen först, så att avsnittet slutade i en rad dåliga betyg). Kolumnen "Avg units"
   // (snittet av det man själv tog, samma tillfällen som utfallen) lades till på användarens begäran 2026-11-09; tidigare
   // fanns ingen dos här, eftersom en granskning läste dos bredvid utfall som en doseringsguide. Den är bara fakta, inget råd.
@@ -1433,18 +1442,22 @@ function renderCmp() {
   const C = CMP_COLS.find(c => c.k === cmpSort.k) || CMP_COLS[1];
   const rows = names.map(n => ({ n, h: hist(n) })).filter(x => x.h.length).map(({ n, h }) => ({ n, s: summ(h) }))
     .sort((a, b) => (C.k === 'meal' ? a.n.localeCompare(b.n) : C.v(a.s) - C.v(b.s)) * cmpSort.dir || b.s.n - a.s.n || a.n.localeCompare(b.n));
-  const once = r => r.s.n < 2 && !cmpOpen.has(r.n.toLowerCase()), many = rows.filter(r => !once(r)), nOnce = rows.length - many.length;
-  const shown = cmpAll || !many.length ? rows : many;
+  const once = r => r.s.n < 2 && !cmpOpen.has(r.n.toLowerCase()), many = rows.filter(r => !once(r)), nOnce = q ? 0 : rows.length - many.length;
+  const shown = q || cmpAll || !many.length ? rows : many;
+  // Vid en sökning visas också rätter som inte är med i snitten (äldre än perioden, för få värden, följs fortfarande), så
+  // att man alltid hittar det man loggat. Utfälld visar varje gång.
+  const rest = q ? names.filter(n => !rows.some(r => r.n === n)) : [];
+  const restRow = n => { const k = n.toLowerCase(), hs = db.log.filter(m => nkey(m.name) === nkey(n)); return `<tr role="row"><td role="cell"><button class="lk cmpb" data-cmp="${esc(encodeURIComponent(k))}" aria-expanded="${cmpOpen.has(k)}" title="Show every time"><span class="chev" aria-hidden="true"></span>${esc(n)}</button></td><td role="cell" colspan="5" class="cmpr mut">Logged ${hs.length === 1 ? 'once' : hs.length + ' times'}, last ${dmid(Math.max(...hs.map(m => m.t)))}. Not in the ${cmpPer ? cmpPer + '-day ' : ''}averages.</td></tr>` + (cmpOpen.has(k) ? cmpRow(n, true) : ''); };
   const em = c => ` style="color:${c};font-weight:600"`;
   const th = c => { const on = c.k === cmpSort.k; return `<th role="columnheader" aria-sort="${on ? (cmpSort.dir < 0 ? 'descending' : 'ascending') : 'none'}"><button class="cmps${on ? ' on' : ''}" data-sort="${c.k}" title="${c.k === 'meal' ? 'Sort by name' : `Sort by ${c.d || c.l.toLowerCase()}, ${on && cmpSort.dir < 0 ? 'lowest' : 'highest'} first`}">${c.l}<span class="sarr${on ? (cmpSort.dir < 0 ? ' dn' : ' up') : ''}" aria-hidden="true"></span></button></th>`; };
   const sortSel = `<label class="cmpsel">Sort by <select id="cmpsel">${CMP_COLS.flatMap(c => c.k === 'meal' ? [['meal:1', 'Name']] : [[c.k + ':-1', (c.o || c.l) + ', highest first'], [c.k + ':1', (c.o || c.l) + ', lowest first']]).map(([v, l]) => `<option value="${v}"${v === cmpSort.k + ':' + cmpSort.dir ? ' selected' : ''}>${l}</option>`).join('')}</select></label>`;
   // Uttryckliga roller: på smala skärmar blir raderna rutnät (display:grid), och då tappar webbläsaren annars tabellens
   // betydelse för skärmläsare. Rubrikraden döljs bara visuellt där, så att varje cell fortfarande har sin kolumnrubrik.
   // Namnet är en knapp som fäller ut varje gång måltiden loggats (occList), med en rad under måltiden
-  setHTML($('cmp'), rows.length ? sortSel + `<table role="table"><thead role="rowgroup"><tr role="row">${CMP_COLS.map(th).join('')}</tr></thead><tbody role="rowgroup">`
+  setHTML($('cmp'), rows.length || rest.length ? (q && rows.length < 2 ? '' : sortSel) + `<table role="table"><thead role="rowgroup"><tr role="row">${CMP_COLS.map(th).join('')}</tr></thead><tbody role="rowgroup">`
     // data-label: på smala skärmar visas varje rad som ett kort med etiketter i stället för en tabell att scrolla i sidled
     + shown.map(({ n, s }) => { const k = n.toLowerCase(); return `<tr role="row"><td role="cell"><button class="lk cmpb" data-cmp="${esc(encodeURIComponent(k))}" aria-expanded="${cmpOpen.has(k)}" title="Show every time"><span class="chev" aria-hidden="true"></span>${esc(n)}</button></td><td role="cell" data-label="Times">${s.n}</td><td role="cell" data-label="Avg units">${r1(s.ins)}</td><td role="cell" data-label="Avg rise">${sg(mm(s.rise))}</td><td role="cell" data-label="Avg peak"${em(col(mm(s.peak)))}>${f1(mm(s.peak))}</td><td role="cell" class="cmpo" data-label="How it went">${outBar(s)}</td></tr>`
-      + (cmpOpen.has(k) ? cmpRow(n, true) : ''); }).join('') + '</tbody></table>'
+      + (cmpOpen.has(k) ? cmpRow(n, true) : ''); }).join('') + rest.map(restRow).join('') + '</tbody></table>'
     + `<div class="yrlg cmplg" aria-hidden="true"><span><i class="lo"></i>Went low</span><span><i style="background:var(--ok)"></i>Stayed in range</span><span><i style="background:var(--high-fill)"></i>Went high</span></div>`
     + (nOnce && many.length ? `<button class="lk cmpall" id="cmpall" aria-expanded="${cmpAll}">${cmpAll ? 'Hide' : 'Show'} ${nOnce} ${nOnce === 1 ? 'meal' : 'meals'} counted only once</button>` : '')
     : `<div class="empty">${cmpPer && db.log.some(m => !isCorr(m.name) && !inPer(m.t)) ? `No meals in the last ${cmpPer} days with 3 hours of readings after. Choose <b>All time</b> to see older ones.` : 'Meals show up here once they have 3 hours of readings after them.'}</div>`);
@@ -1490,6 +1503,7 @@ function occList(n) {
   const v = p => `<b style="color:${col(mm(p[1]))}">${f1(mm(p[1]))}</b>`;
   const row = m => {
     const o = out[m.id] || {}, b = o.b, pk = o.pk, lo = o.lo, low = lo && lo[1] < 70, counted = inPer(m.t) && o.done && b && pk && tIn(b[1]);
+    const cs = corrAfter(m); // korrektionerna efter, som i detaljvyn
     const sl = b && b[1] < 70; // åt under en känning: det står först i resultatet, aldrig "In range"
     const why = !inPer(m.t) ? `Older than ${cmpPer} days` : !b ? 'No reading at the meal' : !o.done ? 'Still being followed' : !pk ? 'Too few readings after' : sl ? 'Not' : tHi(b[1]) ? 'Started above ' + THI : tLo(b[1]) ? 'Started below ' + TLO : '';
     // Startvärdet och sedan det som hände: högt (måltidens egen topp över målområdet) och/eller lågt (under 3.9), med hur lång
@@ -1499,7 +1513,7 @@ function occList(n) {
     if (high) { steps.push(pk); res.push(`<span class="hiv">High ${after(pk[0])}</span>`); }
     if (low) { steps.push(lo); res.push(`<span class="lowv">${lowWord(lo[1])} ${after(lo[0])}</span>`); }
     if (!high && !low && end && o.done) { const at = end[0] - m.t < 2.75 * 36e5 ? after(end[0]) : 'after 3 h'; steps.push(end); res.push(sl ? `<span class="okv">in range</span> <span class="mut">${at}</span>` : `<span class="okv">In range</span> <span class="mut">· ${at}</span>`); }
-    return `<div class="occr${counted ? '' : ' nc'}${low ? ' lw' : ''}" role="row"><span role="cell" class="occw">${esc(dshort(m.t))} ${hhmm(m.t)}</span><span role="cell">${units(m.ins)}</span>`
+    return `<div class="occr${counted ? '' : ' nc'}${low ? ' lw' : ''}" role="row"><span role="cell" class="occw">${esc(dshort(m.t))} ${hhmm(m.t)}</span><span role="cell">${units(m.ins)}${cs.length ? `<span class="occc" title="${esc(cs.map(c => `${units(c.ins)} at ${hhmm(c.t)}`).join(', '))}">+ ${corrSum(cs)} correction</span>` : ''}</span>`
       + `<span role="cell">${b ? [b, ...steps].map(v).join(` ${ARR} `) : '–'}</span>`
       + `<span role="cell">${res.join('<span class="mut">, then </span>')}${why ? `<span class="ncw">${why === 'Not' ? 'Not in the averages' : why + ', not in the averages'}</span>` : ''}</span></div>`;
   };
@@ -1639,7 +1653,9 @@ function renderLib() {
   $('libn').textContent = db.meals.length || '';
   const cnt = new Map(); for (const x of db.log) { const k = cleanName(x.name).toLowerCase(); cnt.set(k, (cnt.get(k) || 0) + 1); }
   const n = m => cnt.get(nkey(m.name)) || 0;
-  setHTML($('lib'), [...db.meals].sort((a, b) => n(b) - n(a) || a.name.localeCompare(b.name)).map(m => m.id === editId
+  const sv = db.meals.filter(m => m.id === editId || mealHit(m.name)); if (mview === 'lib') $('mqn').textContent = mealQ() ? `${sv.length} ${sv.length === 1 ? 'meal' : 'meals'}` : '';
+  if (mealQ() && db.meals.length && !sv.length) return setHTML($('lib'), noHit());
+  setHTML($('lib'), sv.sort((a, b) => n(b) - n(a) || a.name.localeCompare(b.name)).map(m => m.id === editId
     ? `<div class="opt edit"><input class="en" value="${esc(m.name)}" aria-label="Meal name" maxlength="200"><div class="step"><button type="button" data-d="-0.5" aria-label="0.5 units less">−</button><input class="ei" inputmode="decimal" autocomplete="off" value="${esc(m.ins)}" aria-label="Usual dose (units)"><button type="button" data-d="0.5" aria-label="0.5 units more">+</button></div><button class="p" data-save="1">Save</button><button data-cancel="1">Cancel</button><button class="danger" data-rm="${esc(m.id)}">Remove meal</button></div>`
     : `<div class="opt"><b>${esc(m.name)}</b>${libHist(m.name)}${dose(m)}<button class="rm" data-edit="${esc(m.id)}" aria-label="Edit ${esc(m.name)}">Edit</button></div>${libOpen.has(nkey(m.name)) && hist(m.name).length ? libRow(m.name, true) : ''}`).join('')
     || (!base ? '<div class="empty" role="status">Loading your saved meals…</div>' : '<div class="empty">Save the meals you eat often. They show up first when you log a meal.</div>'));
@@ -1861,7 +1877,7 @@ $('msave').onclick = () => {
   if (had) { $('mn').setCustomValidity(`You already have ${had.name}, usual dose ${units(had.ins)}. Change it with Edit in the list.`); $('mn').reportValidity(); return; }
   const ins = readDose($('mi')); if (isNaN(ins)) return;
   const m = { id: uid(), name, ins };
-  $('mn').value = ''; $('mi').value = '';
+  $('mn').value = ''; $('mi').value = ''; if (!mealHit(name)) { $('mq').value = ''; mealSearch(); } // annars döljer sökningen den nya
   save(d => { d.meals = d.meals.filter(x => nkey(x.name) !== nkey(name)).concat({ ...m }); }); toast(`Saved <b>${esc(name)}</b>, usual dose ${units(ins)}.`);
 };
 $('mn').onkeydown = $('mi').onkeydown = e => { if (e.key === 'Enter') $('msave').click(); };
@@ -2697,7 +2713,7 @@ async function loadTg() {
     : !s.chat ? `The code to link ${bot} has run out. <button type="button" id="tgcode">Get a new code</button>`
     : '')
     + (s.error ? `<br><span class="err">${esc(s.error)}</span>` : ''));
-  $('tgwho').innerHTML = s.chat ? `${bot}<span class="sd">Linked to ${esc(s.who || 'your Telegram')}. Never sends single readings.</span>` : `${bot}<span class="sd">Waiting for your message…</span>`;
+  $('tgwho').innerHTML = s.chat ? `${bot}<span class="sd">Linked to ${esc(s.who || 'your Telegram')}. Sends glucose values only when you look up a meal or ask for a summary.</span>` : `${bot}<span class="sd">Waiting for your message…</span>`;
   $('tgrepw').hidden = $('tgstw').hidden = $('tgpiw').hidden = !(s.on && s.chat); $('tgpi').checked = s.piw !== false; $('tgrep').checked = !!s.report; $('tgst').checked = s.stale !== false;
   if ($('tgcode')) $('tgcode').onclick = async () => { await api('/api/telegram/code', { method: 'POST', body: '{}' }).catch(() => {}); await loadTg(); const a = $('tgtxt').querySelector('a'); if (a) a.focus(); };
   clearTimeout(tgPoll); if (s.on && !s.chat && $('dset').open) tgPoll = setTimeout(loadTg, 3000);
@@ -3083,7 +3099,7 @@ addEventListener('scroll', () => {
 let mview = 'cmp';
 try { if (localStorage.getItem('mealv') === 'lib') mview = 'lib'; } catch {}
 function setMView(v) {
-  unhold(); mview = v; $('mv-cmp').hidden = v !== 'cmp'; $('mv-lib').hidden = v !== 'lib'; $('cper').hidden = v !== 'cmp';
+  unhold(); mview = v; $('mv-cmp').hidden = v !== 'cmp'; $('mv-lib').hidden = v !== 'lib'; $('cper').hidden = v !== 'cmp'; if (mealQ()) { renderCmp(); if (editId === null) renderLib(); }
   document.querySelectorAll('#mseg button').forEach(b => { b.classList.toggle('on', b.dataset.mv === v); b.setAttribute('aria-checked', b.dataset.mv === v); }); radios($('mseg'));
   try { localStorage.setItem('mealv', v); } catch {}
 }
@@ -3097,6 +3113,18 @@ function setCmpPer(d) {
 document.querySelectorAll('#cper button').forEach(b => b.onclick = () => setCmpPer(+b.dataset.per));
 setCmpPer(cmpPer);
 setMView(mview);
+// Passar bara en rätt fälls den ut direkt, så att man ser varje gång utan ett tryck till; den fälls ihop när man söker vidare
+let mqOpen = null;
+function mealSearch() {
+  if (mqOpen) { cmpOpen.delete(mqOpen); mqOpen = null; }
+  unhold();
+  if (mealQ().length > 1) { const ns = logNames().filter(mealHit), k = ns.length === 1 && ns[0].toLowerCase(); if (k && !cmpOpen.has(k)) { cmpOpen.add(k); mqOpen = k; } }
+  renderCmp(); if (editId === null) renderLib();
+}
+const mqClear = () => { $('mq').value = ''; mealSearch(); $('mq').focus(); };
+$('mq').addEventListener('input', mealSearch);
+$('mq').addEventListener('keydown', e => { if (e.key === 'Escape' && $('mq').value) { e.stopPropagation(); mqClear(); } else if (e.key === 'Enter') $('mq').blur(); }); // Enter: fäll ihop mobilens tangentbord
+$('tab-lib').addEventListener('click', e => { if (e.target.closest('[data-mqclear]')) mqClear(); });
 $('lib').addEventListener('click', e => {
   const b = e.target.closest('[data-libocc]'); if (!b || editId !== null) return;
   const k = decodeURIComponent(b.dataset.libocc), row = b.closest('.opt'), open = !libOpen.has(k);
