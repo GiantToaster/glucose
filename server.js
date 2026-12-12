@@ -1570,8 +1570,9 @@ function wentTxt(o) {
   const t = w.length ? w.join(', then ') : o.done ? 'stayed in range' : 'in range so far';
   return `${sLow || low ? '🔴' : sHigh || above(o.pk[1]) ? '🟡' : '🟢'} ${t[0].toUpperCase() + t.slice(1)}`;
 }
-// Kortet för en rätt: senaste gången som en tidslinje (🩸 = blodsocker, 💉 = insulin, i den ordning det hände), sedan de
-// fyra gångerna före på två rader var. Bara det man själv tog och det som hände, inget förslag på dos.
+// Kortet för en rätt: senaste gången med svaret överst (hela dosen och hur det gick) och sedan en tidslinje (🩸 = blodsocker,
+// 💉 = insulin, i den ordning det hände). De fyra gångerna före står på samma sätt i en ruta som fälls ut med ett tryck.
+// Bara det man själv tog och det som hände, inget förslag på dos.
 // back: "‹ Back" till listan man kom från, annars en knapp till övriga träffar.
 const EARLIER = 4;
 function mealCard(d, L, i, back) {
@@ -1579,6 +1580,16 @@ function mealCard(d, L, i, back) {
   const num = v => Math.round(v * 10) / 10, u = v => Number.isFinite(v) ? `${num(v)} ${num(v) === 1 ? 'unit' : 'units'}` : 'no dose logged';
   const day = (t, wd) => { const n = daysAgo(t); return n === 0 ? 'Today' : n === 1 ? 'Yesterday' : new Date(t).toLocaleDateString('en-GB', { ...(wd && { weekday: 'short' }), day: 'numeric', month: 'short', ...(new Date(t).getFullYear() !== new Date().getFullYear() && { year: 'numeric' }) }).replace(',', ''); };
   const out = m => outcome(m.t, treatCut(m.t, db.notes)), low = o => o.lo && o.lo[1] < 70, sum = cs => cs.reduce((a, c) => a + (Number.isFinite(c.ins) ? c.ins : 0), 0);
+  // "8.5 units (7.5 + 1 correction)": summan först, så att gångerna går att jämföra
+  const dose = (m, cs) => { const c = sum(cs); return !c ? u(m.ins) : Number.isFinite(m.ins) ? `${u(m.ins + c)} (${num(m.ins)} + ${num(c)} correction)` : `${u(c)} (correction only, no meal dose logged)`; };
+  // "Went high: 6.2 → 11.8 mmol/L": värdet vid måltiden → det som gjorde att det gick högt eller lågt, annars värdet efter 3 h
+  const went = o => {
+    const v = o.pk && o.b ? [o.b] : [], more = p => p && !v.some(x => x[0] === p[0]) && v.push(p);
+    if (o.pk && above(o.pk[1]) && !(o.b && o.pk[1] <= o.b[1])) more(o.pk);
+    if (low(o)) more(o.lo);
+    if (o.pk && v.length < 2) more(o.done && o.end || o.pk);
+    return wentTxt(o) + (v.length ? `: ${v.map(p => mmol(p[1])).join(' → ')} mmol/L` : '');
+  };
   const T = [`🍽 <b>${he(d.name)}</b> · ${ts.length ? `eaten ${ts.length === 1 ? 'once' : ts.length + ' times'}` : 'saved, but not logged yet'}`];
   if (ts.length) {
     const m = ts[0], o = out(m), cs = corrAfter(m, db.log), soFar = o.done ? '' : ' so far';
@@ -1593,24 +1604,17 @@ function mealCard(d, L, i, back) {
     if (o.done && o.end && ![!atMeal && o.pk, low(o) && o.lo].some(p => p && Math.abs(p[0] - o.end[0]) <= 5 * 6e4))
       add(o.end[0] - m.t < 2.75 * 36e5 ? o.end[0] : m.t + 3 * 36e5, gl(o.end));
     for (const c of cs) add(c.t, `💉 ${u(c.ins)} (correction)`);
-    T.push('', `<b>Last time: ${day(m.t, true)}</b>`, wentTxt(o), '', `<b>${hm(m.t)} · Meal</b>`, o.b ? gl(o.b, atMeal && hi) : '🩸 no reading', `💉 ${u(m.ins)}`);
+    T.push('', `<b>Last time: ${day(m.t, true)}</b>`, `💉 ${dose(m, cs)}`, went(o), '', `<b>${hm(m.t)} · Meal</b>`, o.b ? gl(o.b, atMeal && hi) : '🩸 no reading', `💉 ${u(m.ins)}`);
     let at = 0;
     for (const [n, s] of ev.sort((a, b) => a[0] - b[0])) { if (n !== at) T.push('', `<b>${hmin(n)} later</b>`); T.push(s); at = n; }
-    if (cs.length) T.push('', `<b>Total insulin: ${u((Number.isFinite(m.ins) ? m.ins : 0) + sum(cs))}</b>`);
     if (!o.done) T.push('', '<i>Less than 3 hours ago, so this can still change.</i>');
   }
-  const old = ts.slice(1, 1 + EARLIER);
-  if (old.length) T.push('', '<b>Earlier times</b>');
-  old.forEach((m, j) => {
-    const o = out(m), cs = corrAfter(m, db.log), [dot, ...w] = wentTxt(o).split(' ');
-    // Värdet vid måltiden → det som gjorde att det gick högt eller lågt, annars värdet efter 3 h
-    const v = o.b ? [o.b] : [], more = p => p && !v.some(x => x[0] === p[0]) && v.push(p);
-    if (o.pk && above(o.pk[1]) && !(o.b && o.pk[1] <= o.b[1])) more(o.pk);
-    if (low(o)) more(o.lo);
-    if (o.pk && v.length < 2) more(o.done && o.end || o.pk);
-    T.push(...(j ? [''] : []), `${dot} <b>${day(m.t)} · ${u(m.ins)}${cs.length ? ` + ${num(sum(cs))} correction` : ''}</b>`, w.join(' ') + (v.length ? `: ${v.map(p => mmol(p[1])).join(' → ')} mmol/L` : ''));
-  });
-  if (ts.length > 1 + EARLIER) T.push('', `<i>${ts.length - 1 - EARLIER} older ${ts.length - 1 - EARLIER === 1 ? 'time is' : 'times are'} on the dashboard, under Meals.</i>`);
+  const old = ts.slice(1, 1 + EARLIER), rest = ts.length - 1 - EARLIER;
+  if (old.length) {
+    const E = old.map(m => { const [dot, ...w] = went(out(m)).split(' '); return `${dot} <b>${day(m.t)} · ${dose(m, corrAfter(m, db.log))}</b>\n${w.join(' ')}`; });
+    if (rest > 0) E.push(`<i>${rest} older ${rest === 1 ? 'time is' : 'times are'} on the dashboard, under Meals.</i>`);
+    T.push('', '<b>Earlier times</b>', `<blockquote expandable>${E.join('\n\n')}</blockquote>`);
+  }
   const kb = [[{ text: '➕ Log it', callback_data: `o:${L.id}:${i}` }, { text: '✏️ Rename', callback_data: `e:${L.id}:${i}` }]];
   if (back) kb.push([{ text: '‹ Back to the list', callback_data: `l:${L.id}:${L.page}` }]);
   else if (L.items.length > 1) kb.push([{ text: `🔎 All ${L.items.length} matches`, callback_data: `l:${L.id}:0` }]);
