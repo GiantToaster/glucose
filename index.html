@@ -96,7 +96,6 @@ button.lowbtn,button.lowbtn:hover{background:var(--lbbg);border-color:var(--low)
 @media(max-width:600px){
   .hero.is-low .cta .lowbtn{position:fixed;left:16px;right:16px;bottom:calc(70px + env(safe-area-inset-bottom));z-index:15;min-height:52px;font-size:var(--fs-lg);box-shadow:0 8px 24px rgba(0,0,0,.28)}
   body:has(.cta .lowbtn){padding-bottom:calc(150px + env(safe-area-inset-bottom))}html:has(.cta .lowbtn){scroll-padding-bottom:154px}body:has(.cta .lowbtn) #toast{bottom:calc(140px + env(safe-area-inset-bottom))}
-  body:has(.cta .lowbtn) .logw{bottom:calc(134px + env(safe-area-inset-bottom))}
 }
 .tirbar{display:flex;gap:2px;height:8px;border-radius:99px;overflow:hidden;background:var(--sub)}.tirbar i{display:block;flex:none}.tirbar i.lo,.obar i.lo,.yrlg i.lo{background:var(--lowpat)!important}.tirbar.big{height:12px}
 @media(max-width:900px){.hero{grid-template-columns:auto minmax(0,1fr);gap:14px 18px;padding:16px}.cta{grid-column:1/-1;flex-wrap:wrap}.cta button{flex:1}.cta .lowbtn,.cta .lowsec{flex-basis:100%}.cta .quiet{flex:0 0 auto}.cta button{white-space:nowrap}.hero .lowtip{order:1}.hero .cta{order:2}.hero .ql{order:3}}
@@ -359,18 +358,20 @@ button.danger{color:var(--low);border-color:color-mix(in srgb,var(--low) 55%,var
 @media(max-width:359px){.kpis.k4{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .ifoot{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 16px;margin-top:18px;padding-top:12px;border-top:1px solid var(--bd);font-size:var(--fs-sm);color:var(--mut)}.ifoot span{flex:1 1 280px}
 @media(max-width:600px){
-  /* 140 px: under flikraden (56 px) och Log-knappen (70 + 56 px) syns ändå det sista i listan */
-  body{padding-bottom:calc(140px + env(safe-area-inset-bottom))}html{scroll-padding-bottom:140px}
+  /* Log-knappen ligger mitt i flikraden (granskningen 2026-12-12): förut svävade den över innehållet och täckte siffror.
+     84 px: under flikraden (56 px) syns ändå det sista i listan. */
+  body{padding-bottom:calc(84px + env(safe-area-inset-bottom))}html{scroll-padding-bottom:84px}
+  :root:not([data-btns=hide]) #t-lib{margin-left:68px}
   .tabbar{display:block;margin:0 -16px;padding:0 16px;border-bottom:0}.tbr{display:block;padding:0}
   .tabs{position:fixed;left:0;right:0;bottom:0;z-index:25;gap:0;padding:0 6px env(safe-area-inset-bottom);background:var(--card);border-top:1px solid var(--bd)}
   .tabs button{flex:1;min-width:0;min-height:54px;margin:0;padding:6px 2px;border-bottom:0;border-top:2px solid transparent;font-size:var(--fs-sm);font-weight:600}
   .tabs button[aria-selected=true]{border-top-color:var(--acc)}
   .mini{display:flex;justify-content:center;width:100%;padding:8px;margin-bottom:10px;border-radius:0;border-bottom:1px solid var(--bd)}
-  .logw{position:fixed;right:16px;bottom:calc(70px + env(safe-area-inset-bottom));z-index:26}
-  #logbtn{width:56px;height:56px;justify-content:center;padding:0;border-radius:50%;box-shadow:0 6px 18px rgba(0,0,0,.35)}#logbtn svg{width:24px;height:24px}
+  .logw{position:fixed;left:calc(50% - 24px);bottom:calc(4px + env(safe-area-inset-bottom));z-index:26}
+  #logbtn{width:48px;height:48px;justify-content:center;padding:0;border-radius:50%}#logbtn svg{width:24px;height:24px}
   #logbtn span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
-  .logmenu{top:auto;bottom:calc(100% + 10px)}.logmenu button{padding:14px 14px}
-  #toast{bottom:calc(72px + env(safe-area-inset-bottom))}:root:not([data-btns=hide]) #toast{bottom:calc(136px + env(safe-area-inset-bottom))}
+  .logmenu{top:auto;bottom:calc(100% + 14px);right:auto;left:50%;transform:translateX(-50%)}.logmenu button{padding:14px 14px}
+  #toast{bottom:calc(72px + env(safe-area-inset-bottom))}
 }
 .stack{display:flex;flex-direction:column;gap:4px}
 .lead{margin:10px 0 4px;font-size:var(--fs-lg);line-height:1.45;text-wrap:pretty}.lead b{font-weight:700}

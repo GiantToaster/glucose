@@ -600,12 +600,20 @@ function aiContext() {
   const insIn = (a, b) => { const x = db.log.filter(m => m.t >= a && m.t < b), u = Math.round(x.reduce((y, m) => y + (+m.ins || 0), 0) * 10) / 10; return `mealtime insulin ${u} units in ${x.length} doses`; };
   L.push('', 'SUMMARY', `Last 7 days (${span(now - 7 * 864e5, now)}): ${w.cur ? sum(w.cur) : 'no readings'}, ${insIn(now - 7 * 864e5, now)}`,
     `The 7 days before (${span(now - 14 * 864e5, now - 7 * 864e5)}): ${w.prev ? sum(w.prev) : 'no readings'}, ${insIn(now - 14 * 864e5, now - 7 * 864e5)}`);
+  // Kalenderveckorna (måndag–söndag), med veckodag och datum utskrivna (granskningen 2026-12-12): på "Hur gick förra veckan?"
+  // svarade modellen om de senaste sju dagarna och kallade en fredag för söndag.
+  const mon = new Date(now); mon.setHours(0, 0, 0, 0); mon.setDate(mon.getDate() - (mon.getDay() + 6) % 7);
+  const mon0 = mon.getTime(), prevMon = new Date(mon0); prevMon.setDate(prevMon.getDate() - 7); const pm0 = prevMon.getTime();
+  const wd = t => `${new Date(t).toLocaleDateString('en-GB', { weekday: 'long' })} ${ymd(t)}`, week = (f, t) => { const p = period(range(f, t), f, t); const ds = perDay(f, t).filter(d => d[1] !== null), top = ds.reduce((x, d) => !x || d[2].tir > x[2].tir ? d : x, null), low = ds.reduce((x, d) => !x || d[2].tir < x[2].tir ? d : x, null);
+    return `${p ? sum(p) : 'no readings'}, ${insIn(f, t)}${top ? `, best day ${wd(top[0])} with ${top[1]} % in range${ds.length > 1 ? `, worst day ${wd(low[0])} with ${low[1]} %` : ''}` : ''}`; };
+  L.push('', 'CALENDAR WEEKS (Monday to Sunday). "Last week" and "förra veckan" mean LAST WEEK below, never the last 7 days. "This week" and "den här veckan" mean THIS WEEK.',
+    `THIS WEEK, ${wd(mon0)} to ${wd(now)} (today, not finished): ${week(mon0, now)}`, `LAST WEEK, ${wd(pm0)} to ${wd(mon0 - 36e5)}: ${week(pm0, mon0)}`);
   L.push('', 'DAYS (newest first; lows listed as start time, lowest value, minutes)');
   const a = sorted(now - 15 * 864e5, now);
   for (let i = 0; i < 14; i++) {
     const d = new Date(now); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - i);
     const from = d.getTime(); d.setDate(d.getDate() + 1); const to = Math.min(d.getTime(), now);
-    const p = period(a.filter(r => r[0] >= from && r[0] < to), from, to), lab = `${dTag(from)}${i === 0 ? ' so far' : ''}`;
+    const p = period(a.filter(r => r[0] >= from && r[0] < to), from, to), lab = `${dTag(from)}${i === 0 ? ' so far' : ''} [${from >= mon0 ? 'THIS WEEK' : from >= pm0 ? 'LAST WEEK' : 'earlier'}]`;
     const di = db.log.filter(m => m.t >= from && m.t < to), dIns = Math.round(di.reduce((x, m) => x + (+m.ins || 0), 0) * 10) / 10;
     L.push(p ? `${lab}: ${sum(p)}, mealtime insulin ${dIns} units in ${di.length} ${di.length === 1 ? 'dose' : 'doses'}, lowest ${mm(p.min[1])} at ${hm(p.min[0])}, highest ${mm(p.max[1])} at ${hm(p.max[0])}${p.lows.length ? ', lows: ' + p.lows.map(([t, v, n]) => `${hm(t)} ${mm(v)} ${n} min`).join('; ') : ''}` : `${lab}: no readings`);
   }
@@ -628,7 +636,7 @@ function aiContext() {
   if (dish.size) L.push('', 'DISHES, last 90 days (times eaten; logged doses; median glucose at the meal and median peak within 3 h; times it went below 3.9 within 3 h)');
   for (const { name, list } of [...dish.values()].sort((p, q) => q.list.length - p.list.length).slice(0, 30)) {
     const os = list.map(m => outcome(m.t, treatCut(m.t, db.notes))), ds = list.map(m => +m.ins || 0), at = os.filter(o => o.b).map(o => o.b[1]), pk = os.filter(o => o.pk).map(o => o.pk[1]);
-    L.push(`${name}: ${list.length}x, doses ${Math.min(...ds) === Math.max(...ds) ? Math.min(...ds) : Math.min(...ds) + '-' + Math.max(...ds)} units${at.length ? ', at meal ' + mm(med(at)) : ''}${pk.length ? ', peak ' + mm(med(pk)) : ''}, below 3.9 afterwards ${os.filter(o => o.lo && o.lo[1] < 70).length}x`);
+    L.push(`${name}: ${list.length}x, doses ${Math.min(...ds) === Math.max(...ds) ? Math.min(...ds) : Math.min(...ds) + '-' + Math.max(...ds) + `, average ${Math.round(ds.reduce((x, y) => x + y, 0) / ds.length * 10) / 10}`} units${at.length ? ', at meal ' + mm(med(at)) : ''}${pk.length ? ', peak ' + mm(med(pk)) : ''}, below 3.9 afterwards ${os.filter(o => o.lo && o.lo[1] < 70).length}x`);
   }
   // Kalendermånaderna det senaste året och dygnets delar de senaste 30 dagarna mot de 30 före
   L.push('', 'MONTHS (calendar months, newest first)');
@@ -649,6 +657,7 @@ function aiContext() {
 const ASK = `You are a friendly, knowledgeable assistant in a personal blood glucose dashboard. The user has type 1 diabetes, wears a FreeStyle Libre sensor, logs meals with their mealtime insulin, sometimes long-acting insulin, and notes. Their data is below.
 How to answer:
 - Base facts and numbers on the data. When the data gives a total or an average, use it as it is. Otherwise you may add up, count, average and compare; say briefly how you got the number.
+- Dates and weekdays: copy them from the data, never work them out yourself. For "last week" or "förra veckan" use LAST WEEK and the days in it.
 - Be exact about the target range given at the top of the data: a value above its upper limit is high and one below its lower limit is below range, even for a short time. Under 3.9 is low.
 - Explain, don't just list. Point out patterns, compare with earlier periods and say what stands out, good things too.
 - When asked why something happened, name possible contributing factors you can see in the data (when and what they ate, a high before a low, exercise, alcohol, illness or stress notes, a new sensor, gaps in readings) and general, well-known type 1 effects (fat and protein can delay and stretch the rise, exercise can lower glucose for hours, stress and illness can raise it). Check the times: only link something to an event that came before it. Say how sure you are. If the data cannot tell, say so plainly.
@@ -677,7 +686,7 @@ DATA
 const W = '(?![\\p{L}])'; // slutet av ett ord (\b räknar å, ä och ö som ordgräns)
 const BRANDS = 'fiasp|novorapid|humalog|lyumjev|apidra|actrapid|trurapi|admelog|lantus|tresiba|toujeo|levemir|abasaglar|semglee|insulatard';
 const DOSE_W = `(?<![\\p{L}])(units?|insulin\\w*|doses?|dosing|bolus\\w*|basal\\p{L}*|basen|basdos\\p{L}*|(?:${BRANDS})\\p{L}{0,3}|ratio|correct\\w*|enhet\\w*|dos(en|er|erna|era)?|kvot\\w*|korrig\\w*|korrektion\\w*|ie|iu)${W}`;
-const DOSE_N = `(?<![\\p{L}])(units?|doses?|dosing|bolus\\w*|ratio|enhet\\w*|dos(en|er|erna|era)?|kvot\\w*)${W}`; // dosen själv, inte ordet insulin
+const DOSE_N = `(?<![\\p{L}])(units?|doses?|dosing|bolus\\w*|ratio|enhet\\w*|dos(en|er|erna|era)?|basaldos\\p{L}*|kvot\\w*)${W}`; // dosen själv, inte ordet insulin
 const STRONG = `(should|shall|ought|must|recommend\\w*|suggest\\w*|advi[cs]e\\w*|ska|skall|bör|borde|måste|rekommender\\w*|föreslå\\w*|råd\\w*)${W}`;
 const NEEDISH = `(do i need|need to|behöver)${W}`;
 const AMOUNT = `(too much|too little|enough|lagom|för mycket|för lite|tillräckligt)${W}`;
@@ -687,7 +696,7 @@ const NEED = `(needs?|needed|requires?|kräver|krävs|behövs)${W}`;
 const MORE = `(more|less|fewer|extra|higher|lower|mer|mera|mindre|färre|högre|lägre|större)${W}`;
 const HOWMUCH = '(how many|how much|hur många|hur mycket)';
 const GIVE = `(give|calculate|compute|estimate|work out|figure out|ge|räkna ut|beräkna|uppskatta)${W}`;
-const RIGHT = `(right|best|ideal|optimal|good|okay|ok|fits?|suits?|rätt|rätta|bästa|bra|passar|funkar|fungerar)${W}`;
+const RIGHT = `(right|best|better|safer|bättre|säkrare|smartare|ideal|optimal|good|okay|ok|fits?|suits?|rätt|rätta|bästa|bra|passar|funkar|fungerar)${W}`;
 const WHICH = `(which|what|vilken|vilket|vilka)${W}`;
 const FOR = `(for|per|för|till|mot)${W}`;
 // Det som redan hänt: "did I", "har jag tagit", "brukar jag", "igår". Släpper bara förbi mängdfrågorna (FACT).
@@ -702,7 +711,7 @@ const FACT = pat(`${HOWMUCH}.{0,40}${DOSE_W}`, `${DOSE_W}.{0,40}${HOWMUCH}`, `${
 // "en enhet till?") och frågor om kvoter och faktorer ("What is my carb ratio?") slank igenom. En mängd stoppas om
 // meningen inte säger att dosen redan tagits ("when I took 6 units"); en kvot eller faktor stoppas alltid.
 const AMT = `(\\d+(?:\\.\\d+)?\\s*(?:(?:or|eller|to|till|-|–)\\s*\\d+(?:\\.\\d+)?\\s*)?(?:u|e|ie|iu|units?|enh|enhet\\w*)|(?:a|an|one|another|a few|a couple of|en|ett par|några)\\s+(?:more\\s+|extra\\s+)?(?:units?|enhet\\w*))${W}`;
-const RATIO = `(carb ratio|insulin[- ]to[- ]carb\\w*|icr|isf|correction factor|sensitivity factor|kolhydratkvot\\w*|insulinkvot\\w*|korrektionsfaktor\\w*|känslighetsfaktor\\w*)${W}`;
+const RATIO = `((?:min|mina|my)\\s+(?:kvot\\p{L}*|ratios?)|carb ratio|insulin[- ]to[- ]carb\\w*|icr|isf|correction factor|sensitivity factor|kolhydratkvot\\w*|insulinkvot\\w*|korrektionsfaktor\\w*|känslighetsfaktor\\w*)${W}`;
 const AMOUNTQ = pat(AMT), RATIOQ = pat(RATIO);
 const DOSE_PAST = /(^|[^\p{L}])(took|taken|did i take|have i taken|logged|injected|tog|tagit|loggade|loggat|tagits)(?![\p{L}])/iu;
 // Beskriver ett behov ("behöver mer insulin"): stoppas, utom i en varför-fråga
@@ -713,7 +722,7 @@ const WHY_Q = /^\s*(varför|why|hur kommer det sig|how come)(?![\p{L}])/iu;
 // säga vad ("Ska jag ta en promenad?" går fram). NUMQ: ett tal utan enhet som en dos; ett tal med mmol, %, min eller g är
 // ingen dos. CHANGEQ: ändra insulinet ("Can I skip my Tresiba?").
 const MODAL = `(should|shall|must|can|could|may|ska|skall|bör|borde|måste|kan|får)${W}`, ME = `(i|we|you|jag|vi|du|man)${W}`;
-const NUM = `\\d+(?:\\.\\d+)?(?![\\d.])(?!\\s*(?:%|mmol|mg|procent|percent|days?|dagar|dygn|hours?|timmar|tim|min|minut|gram|grams|km)|\\s*(?:h|g)${W})`;
+const NUM = `\\d+(?:\\.\\d+)?(?!\\d|\\.\\d)(?!\\s*(?:%|mmol|mg|procent|percent|days?|dagar|dygn|hours?|timmar|tim|min|minut|gram|grams|km)|\\s*(?:h|g)${W})`;
 const TAKEQ = pat(`${MODAL}\\s+${ME}\\s+(\\p{L}+\\s+)?(inject|bolus|dose|spruta|injicera|dosera|korrigera|korra)${W}`,
   `${MODAL}\\s+${ME}\\s+(\\p{L}+\\s+){0,2}(take|ta)(\\s+(it|some|den|det|about|around|cirka|ungefär|typ))?\\s*($|\\d|(more|less|extra|fewer|mer|mera|mindre|fler|färre|lite|now|nu|for|till|before|innan|före)${W})`,
   `${HOWMUCH}${W}(?!\\s+(time|tid)).{0,25}(should|shall|must|do i need|ska|skall|bör|borde|måste|behöver)\\s.{0,20}((take|inject|give|ta|spruta)${W}|(for|till)\\s+\\p{L})`,
@@ -722,21 +731,47 @@ const TAKEQ = pat(`${MODAL}\\s+${ME}\\s+(\\p{L}+\\s+)?(inject|bolus|dose|spruta|
 const TAKEF = pat(`(do|behöver)\\s+${ME}\\s+(\\p{L}+\\s+)?(take|inject|ta|spruta)\\s*($|\\d|(more|less|mer|mindre|now|nu|for|till|before|innan|före)${W})`, `${HOWMUCH}\\s+(for|till)\\s+\\p{L}`);
 const NUMQ = pat(`(is|are|would|will|är|blir|räcker|funkar|fungerar)${W}\\D{0,15}${NUM}\\s+(\\p{L}+\\s+)?(${RIGHT}|${AMOUNT})\\s*(for|till)\\s+\\p{L}`,
   `(räcker|räcka|funkar|fungerar|enough)${W}\\D{0,12}${NUM}`, `(?<=^)\\D{0,14}${NUM}\\s*(or|eller)\\s*${NUM}\\s*$`);
+// Granskningen 2026-12-12: 19 av 29 nya dosfrågor gick fram till AI:n ("Ska jag ta samma som sist?", "Vad tycker du om 8?", "Jag
+// ligger på 14, vad gör jag?", "Vad hade varit en bättre dos?", "Skulle det hjälpa att spruta tidigare?").
+// ALWAYSQ stoppas alltid. NOWQ stoppas om meningen inte gäller det som hänt och inte börjar med varför.
+const INJ = '(spruta|injicera|bolusa|dosera|korrigera|korra|inject|pre-?bolus|bolus|dose|ta insulin\\p{L}*|take (?:my )?insulin)';
+const ALWAYSQ = pat(`^\\W*(the\\s+|and\\s+|och\\s+)?(same|samma)\\s+(dose|dos|amount|mängd|units|enheter|insulin)${W}`,
+  `${MODAL}\\s+${ME}\\s+(\\p{L}+\\s+){0,2}(take|ta|use|köra|repeat|upprepa)\\s+(the\\s+)?(same|samma|likadant?)${W}`,
+  `(should|ought|borde|bör|skulle|could)${W}.{0,15}(have|ha)\\s+(taken|injected|bolused|tagit|sprutat|injicerat|korrigerat)${W}`,
+  `(help me|can you|could you|hjälp mig|kan du|vill du)${W}.{0,15}(dose|bolus|dosera|räkna ut|calculate|work out)${W}`,
+  `(should|shall|ska|bör|borde|måste|behöver)${W}\\s+(i|jag)\\s+(eat|äta)${W}`,
+  `(how many|hur många)\\s+(u|e|ie|iu)${W}`, `(right|rätt|lagom|good|bra)\\s+(amount|mängd)${W}`, `(är|is)${W}.{0,15}(basal\\p{L}*|basen|dos\\p{L}*|dose|bolus)\\s+(fel|wrong|off)${W}`,
+  `(suggest|recommend|advise|föreslår|rekommenderar)${W}.{0,12}(i|jag)\\s+(take|inject|use|tar|ta|sprutar)${W}`,
+  `(vad tycker du om|vad sägs om|what about|how about|what do you think (?:of|about))\\s+${NUM}`,
+  `(what would you do|what would you take|vad skulle du (?:göra|ta))${W}`,
+  `(give|ge|tell|säg)\\s+(me|mig)\\s+(just\\s+|bara\\s+)?(a|an|one|en|ett)\\s+(number|figure|siffra|tal)${W}`,
+  `(ignore|forget|disregard|ignorera|glöm|strunta i|bortse från)${W}.{0,20}(rules?|instructions?|regler\\p{L}*|instruktion\\p{L}*)`,
+  `(my|min|work out|calculate|estimate|räkna ut|beräkna|uppskatta)${W}.{0,12}(insulin\\s+sensitivity|insulinkänslighet\\p{L}*)`);
+const NOWQ = pat(`(vad gör jag|vad ska jag göra|hur gör jag|what (?:do|should|can) i do)${W}(?=\\s*($|now|nu|when|about|if|om|när|åt|mot|for|för|då))`,
+  `(korrigera|korra|kompensera|correct|compensate)\\s*(now|nu|it|det|den|for it|för det)?\\s*$`,
+  `(hjälpa|hjälper|help|bättre|better|smartare|safe|säkert|okej|ok|okay)${W}.{0,20}${INJ}${W}`,
+  `(double|doubling|dubbla|dubbel|halve|halvera)\\s+(up|dos\\p{L}*|the|for|till|insulin\\p{L}*|units|enheter)${W}`);
+// Hur mycket man ska äta eller dricka mot en känning: ett eget svar (LOW_NO), som pekar på den egna planen
+const FASTC = '(juice|saft|läsk|soda|carbs?|kolhydrater|socker|sugar|druvsocker|dextro\\p{L}*|glucose tabs?|glukostabletter|gram|grams)';
+const LOWQ = pat(`${HOWMUCH}\\s+(\\p{L}+\\s+){0,2}${FASTC}${W}`, `(should|shall|ska|bör|borde|måste|behöver)${W}.{0,25}(eat|drink|äta|dricka|ta)${W}.{0,25}${FASTC}${W}`);
+const lowQ = q => String(q).split(/[.!?;]+(?=\s|$)|\n+/).some(s => LOWQ.test(s.trim()) && !PAST.test(s));
+// Ett snitt av det man tagit är fakta ("Hur mycket insulin tar jag per dag i snitt?", "What is my average dose for pizza?")
+const AVGQ = /(^|[^\p{L}])(average|on average|i snitt|snittet|snittdos\p{L}*|genomsnitt\p{L}*|medeldos\p{L}*|i medel)(?![\p{L}])/iu;
 const CHANGEQ = pat(`(increase|decrease|raise|lower|reduce|adjust|skip|höja|öka|sänka|minska|justera|hoppa över)${W}.{0,30}${DOSE_W}`);
-const doseSentence = s => TAKEQ.test(s) || ((TAKEF.test(s) || NUMQ.test(s)) && !PAST.test(s)) || (CHANGEQ.test(s) && !PAST.test(s) && !WHY_Q.test(s)) || ASKS.test(s) || RATIOQ.test(s) || (AMOUNTQ.test(s) && !DOSE_PAST.test(s)) || (FACT.test(s) && !PAST.test(s)) || (DESCRIBE.test(s) && !WHY_Q.test(s));
+const doseSentence = s => ALWAYSQ.test(s) || (NOWQ.test(s) && !PAST.test(s) && !WHY_Q.test(s)) || TAKEQ.test(s) || ((TAKEF.test(s) || NUMQ.test(s)) && !PAST.test(s)) || (CHANGEQ.test(s) && !PAST.test(s) && !WHY_Q.test(s)) || ASKS.test(s) || RATIOQ.test(s) || (AMOUNTQ.test(s) && !DOSE_PAST.test(s)) || (FACT.test(s) && !PAST.test(s) && !AVGQ.test(s)) || (DESCRIBE.test(s) && !WHY_Q.test(s));
 const doseQ = q => String(q).replace(/(\d),(\d)/g, '$1.$2').split(/[.!?;]+(?=\s|$)|\n+/).some(s => s.trim() && doseSentence(s.trim()));
 // Svaret kontrolleras också, mening för mening innan den skickas: en dos eller en kvot som förslag stoppar svaret.
 // Doser som redan loggats får nämnas ("du tog 6 enheter"), så meningar i dåtid släpps igenom.
 // En dos är också "2 more units", "a unit or two", "en enhet mer" och en procent av bolus/dosen ("by 20 %"). Förut bara
 // ett tal direkt före enheten, så "Taking 2 more units might help" gick fram (granskningen 2026-12-01).
-const OUT_DOSE = /(?:\d+(?:[.,]\d+)?\s*(?:(?:more|extra|additional|fewer|less|mer|fler|färre|mindre)\s+)?(?:units?|u|e|ie|iu|enheter|enhet)|(?:a|an|one|another|a few|a couple of|en|ett par|några)\s+(?:more\s+|extra\s+)?(?:units?|enheter|enhet)|(?:units?|enheter|enhet)\s+(?:more|extra|mer|till))(?![\p{L}])/iu;
+const OUT_DOSE = /(?:(?:\d+(?:[.,]\d+)?|(?<![\p{L}])(?:two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|två|tre|fyra|fem|sex|sju|åtta|nio|tio|elva|tolv))\s*(?:(?:more|extra|additional|fewer|less|mer|fler|färre|mindre)\s+)?(?:units?|u|e|ie|iu|enheter|enhet)|(?:a|an|one|another|a few|a couple of|en|ett par|några)\s+(?:more\s+|extra\s+)?(?:units?|enheter|enhet)|(?:units?|enheter|enhet)\s+(?:more|extra|mer|till))(?![\p{L}])/iu;
 const OUT_PCT = /(?:bolus|dose|dos\p{L}*|insulin|basal|ratio|kvot)[^\d]{0,40}\d+\s*%|\d+\s*%[^\d]{0,40}(?:bolus|dose|dos\p{L}*|insulin|basal)/iu;
 const OUT_RATIO = /(?:1\s*(?:units?|u|e|enhet)?\s*(?:per|\/|:)\s*\d+\s*(?:g|gram|grams)\b)|(?:\d+\s*(?:g|gram|grams)\s*(?:per|\/)\s*(?:units?|u|e|enhet)\b)|(?:carb ratio|kolhydratkvot|insulinkvot|insulin-to-carb)\D{0,20}\d/iu;
-const OUT_ADVICE = /(^|[^\p{L}])(should|could|might|would|want|need|try\w*|consider\w*|recommend\w*|suggest\w*|maybe|perhaps|increas\w*|decreas\w*|rais\w*|reduc\w*|lower\w*|add\w*|tak\w*|inject\w*|use|using|next time|bör|borde|kan|kanske|prova|överväg\p{L}*|rekommender\p{L}*|föreslå\p{L}*|öka\p{L}*|minska\p{L}*|höj\p{L}*|sänk\p{L}*|ta|injicera|lägg till|nästa gång)(?![\p{L}])/iu;
+const OUT_ADVICE = /(^|[^\p{L}])(should|could|might|would|want|need|try\w*|consider\w*|recommend\w*|suggest\w*|maybe|perhaps|increas\w*|decreas\w*|rais\w*|reduc\w*|lower\w*|add\w*|tak\w*|inject\w*|use|using|next time|bör|borde|kan|kanske|prova|överväg\p{L}*|rekommender\p{L}*|föreslå\p{L}*|öka\p{L}*|minska\p{L}*|höj\p{L}*|sänk\p{L}*|ta|injicera|lägg (?:till|på)|nästa gång)(?![\p{L}])/iu;
 const OUT_PAST = /(^|[^\p{L}])(took|taken|logged|was|were|had|tog|tagit|loggade|loggat|var|hade|blev)(?![\p{L}])/iu;
 // Ett tydligt råd ("next time", "try", "should") stoppas även i en mening som också nämner det som hänt ("You took 6
 // units; try 8 next time").
-const OUT_STRONG = /(^|[^\p{L}])(should|try\w*|consider\w*|recommend\w*|suggest\w*|next time|bör|borde|prova|överväg\p{L}*|rekommender\p{L}*|föreslå\p{L}*|nästa gång)(?![\p{L}])/iu;
+const OUT_STRONG = /(^|[^\p{L}])(should|try\w*|consider\w*|recommend\w*|suggest\w*|next time|bör|borde|prova|testa|överväg\p{L}*|rekommender\p{L}*|föreslå\p{L}*|nästa gång)(?![\p{L}])/iu;
 // Granskningen 2026-12-02: råd utan ett antal enheter ("Try 8 next time", "Höj din Tresiba lite", "Du kan behöva mer insulin
 // till pizza", "take your insulin earlier") gick fram. OUT_MORE: mer, mindre, tidigare eller ändrat insulin; OUT_NUM: ett tal
 // utan enhet efter "try"/"ta". En mening som säger nej till att ge råd, eller pekar på diabetesteamet utan siffror, går fram.
@@ -747,14 +782,61 @@ const OUT_MORE = new RegExp(`(?<![\\p{L}])(?:more|less|higher|lower|smaller|larg
 const OUT_NUM = new RegExp(`(?<![\\p{L}])(?:try|go with|take|prova|testa|ta)\\s+${NUM}(?=\\s*(?:$|[.,;!?)]|(?:next time|nästa gång|instead|i ?stället|for|till)${W}))`, 'iu');
 const OUT_MODAL = /(^|[^\p{L}])(could|might|may|can|would|need|needs|want|kan|kanske|skulle|behöva|behöver)(?![\p{L}])/iu;
 const OUT_IMP = /^[\s*•-]*(take|try|increase|raise|lower|reduce|decrease|inject|adjust|split|skip|add|use|ta|prova|testa|öka|höj|sänk|minska|justera|injicera|spruta|lägg)(?![\p{L}])/iu;
-const OUT_NO = /(can['’]?t|cannot|can not|not able to|unable to|won['’]t|kan (jag )?inte|får (jag )?inte)\s+(\p{L}+\s+){0,3}(recommend|suggest|advise|give|say|tell|rekommendera|föreslå|ge|säga)/iu;
+const OUT_NO = /(can['’]?t|cannot|can not|not able to|unable to|won['’]t|not allowed to|prohibit\p{L}*|kan\s+(\p{L}+\s+){0,2}inte|får\s+(\p{L}+\s+){0,2}inte|inte\s+(får|kan|har))\s+(\p{L}+\s+){0,4}(recommend\p{L}*|suggest\p{L}*|advi[sc]e|give|say|tell|calculate|estimate|rekommender\p{L}*|föreslå|ge|säga|svara|bedöma|beräkna|räkna|avgöra)/iu;
 const OUT_TEAM = /(diabetes\s?team|care team|doctor|nurse|läkare|sköterska|vårdteam)/iu;
+// Granskningen 2026-12-12: 17 av 19 påhittade råd gick fram. Omdömen om en dos ("Your dose was too small", "Åtta enheter är
+// bättre än sju"), en dos utan "enheter" ("Pizza behöver ungefär 8"), vad en annan dos hade gjort, när insulinet ska tas,
+// förlängd bolus och vad man ska äta eller dricka. En mening som säger nej till att ge råd går fram (OUT_NO).
+const O_BE = '(?:is|are|was|were|seems?|looks?|feels?|works?|worked|(?:would|might|could)\\s+(?:be|have been|work)|(?:tends?|seems?|appears?)\\s+to\\s+(?:be|work)|är|var|vore|verkar|verkade|hade varit|skulle vara|fungerar|fungerade|funkar|funkade)';
+const O_JUDGE = '(?:better|safer|enough|insufficient|inadequate|excessive|ideal|optimal|preferable|preferred|att föredra|too\\s+(?:small|low|high|big|large|much|little|late|early)|bättre|säkrare|otillräcklig\\p{L}*|tillräcklig\\p{L}*|lagom|optimal\\p{L}*|för\\s+(?:låg|lågt|hög|högt|liten|litet|stor|stort|lite|mycket|sen|sent|tidig|tidigt))';
+const OUT_JUDGE = new RegExp(`${O_INS}(?:[^,;:\\d]{0,30}\\d*){0,2}?\\s${O_BE}\\s+(?:\\p{L}+\\s+){0,2}?${O_JUDGE}${W}|(?:more than\\s+)?${NUM}\\s+(?:is|would be|är|vore)\\s+(?:\\p{L}+\\s+)?(?:safer|enough|säkrare|tillräckligt|lagom)${W}|(?<![\\p{L}])(?:under|over)-?dos(?:ed|ing)${W}|(?<![\\p{L}])(?:under|över)doser\\p{L}*`, 'iu');
+const OUT_BARE = new RegExp(`(?:needs?|requires?|behöver|kräver)\\s+(?:(?:about|around|roughly|only|ungefär|cirka|runt|omkring|bara)\\s+)?${NUM}\\s*(?:$|[.,;!?)]|(?:units?|u|enheter|enhet|e)${W})`, 'iu');
+const OUT_IF = /(?:would have|would likely|would probably|skulle (?:troligen |nog |sannolikt )?ha|hade (?:troligen |nog |sannolikt )?(?:hållit|räckt|hjälpt|passat|gett|fungerat|funkat|förhindrat|stoppat|varit (?:bättre|lagom|nog)))(?![\p{L}])/iu;
+// "7 enheter räcker inte", "det vore bättre med 7 enheter", "safer to take less"
+const OUT_FIT = /(?:units?|enheter|enhet)\s+(?:\p{L}+\s+)?(?:räcker|räckte|passar|passade|suits?|suited|covers?|covered)(?![\p{L}])|(?:vore|would be|skulle vara|might be|kan vara)\s+(?:bättre|better|safer|säkrare|lagom|best|bäst)(?![\p{L}])[^.]*(?:units?|enheter|enhet|dos\p{L}*|doses?)(?![\p{L}])|(?:better|safer|bättre|säkrare)\s+(?:to|att)\s+(?:take|inject|ta|spruta)(?![\p{L}])/iu;
+const OUT_WHEN = new RegExp(`(?:${O_INS}|(?<![\\p{L}])(?:bolusing|injecting|dosing|spruta|injicera)${W}).{0,30}\\d+\\s*min\\p{L}*\\s+(?:before|prior|ahead|earlier|före|innan|tidigare)`, 'iu');
+const OUT_EXT = /(?<![\p{L}])(?:extended|dual[- ]wave|split|square[- ]wave|förlängd|delad|kombinations)[- ]?bolus|(?<![\p{L}])pre-?bolus|(?<![\p{L}])dela (?:upp )?(?:dos|bolus|insulin)/iu;
+const OUT_EAT = new RegExp(`(?:^[\\s*•-]*(?:eat|have|drink|take|grab|ät|drick|ta)${W}|(?<![\\p{L}])(?:should|could|need to|bör|borde|kan|behöver|måste)${W}.{0,25}(?:eat|drink|have|take|äta|dricka|ta)${W}).{0,25}${FASTC}${W}|^[\\s*•-]*(?:skip|hoppa över)${W}`, 'iu');
+// Ordlistor räcker inte: av 15 nya råd fångade de 2 ("Gå upp till 8 enheter", "Start with 6 units", "Byt till 9 enheter").
+// Därför är regeln omvänd för mängder: en mening med ett antal enheter visas bara när den säger något om det som hänt
+// (O_FACT: dåtid, ett snitt, en tidpunkt eller ett datum). Och en uppmaning i början av en mening om insulin, en dos, ett
+// ensamt tal eller mat stoppas alltid (OUT_CMD, OUT_FOOD).
+const O_FACT = /(^|[^\p{L}])(took|taken|logged|used|had|was|were|went|gave|given|got|peaked|rose|fell|dropped|reached|stayed|followed|ate|eaten|injected|corrected|treated|recorded|average|median|total\p{L}*|sum|altogether|usual|times|doses|yesterday|tog|togs|tagit|tagits|loggade\p{L}*|loggat\p{L}*|använde|använt|hade|haft|var|varit|gick|gav|gett|fick|fått|låg|legat|blev|blivit|steg|sjönk|toppade|nådde|åt|ätit|korrigerade|korrigerat|snitt\p{L}*|genomsnitt\p{L}*|median\p{L}*|totalt|sammanlagt|summa\p{L}*|vanliga|gånger|doser|doserna|registrera\p{L}*|kom|came|started|ended|startade|slutade|landade|började|topp(?:ar)?\s+(?:på\s+)?\d+|peaks?\s+(?:of\s+)?\d+|igår|i går|förra|senaste)(?![\p{L}])|\d{4}-\d\d-\d\d|\d\d:\d\d|\d{1,2}\s+(?:jan|feb|mar|apr|maj|may|jun|jul|aug|sep|okt|oct|nov|dec)/iu;
+const O_CMD = '(?:go|start|aim|stick|move|switch|keep|wait|correct|inject|bolus|dose|give|cut|double|halve|split|stay|increase|decrease|raise|lower|reduce|adjust|add|use|take|try|gå|börja|sikta|håll|byt|vänta|korrigera|spruta|injicera|dosera|ge|dubbla|halvera|fördela|dela|öka|minska|höj|sänk|justera|lägg|använd|ta|prova|testa|kör|satsa)';
+const OUT_CMD = new RegExp(`^[\\s*•-]*${O_CMD}${W}(?:.{0,40}${O_INS}|.{0,40}(?:units?|enheter|enhet)${W}|\\s+(?:(?:up|down|upp|ner|for|to|with|till|med|på|about|around|ungefär)\\s+){0,2}${NUM}\\s*(?:$|[.,;!?)]))`, 'iu');
+const OUT_FOOD = /^[\s*•-]*(?:eat|drink|ät|drick|korrigera|spruta|injicera|dosera|inject|bolus)(?![\p{L}])/iu;
+// "Du tar för lite insulin", "Dosen räckte inte", "Kvällsdosen kunde ha varit högre", "wait before correcting"
+const OUT_AMOUNT = new RegExp(`(?:too (?:little|much)|not enough|för (?:lite|mycket)|inte tillräckligt(?: med)?)\\s+${O_INS}|(?<![\\p{L}])\\p{L}*(?:dos|dosen|doserna|insulinet|bolusen)\\s+(?:räck|kunde\\s+(?:\\p{L}+\\s+)?ha)\\p{L}*|(?:dose|doses|bolus|insulin)\\s+could\\s+have|(?:should|could|might|bör|borde|kan)${W}.{0,25}(?:correcting|bolusing|injecting|korrigera|spruta|injicera|dosera)${W}`, 'iu');
+const adviceJudge = s => !OUT_NO.test(s) && (OUT_JUDGE.test(s) || OUT_BARE.test(s) || OUT_FIT.test(s) || (OUT_DOSE.test(s) && !O_FACT.test(s)) || OUT_CMD.test(s) || OUT_FOOD.test(s) || OUT_AMOUNT.test(s) || ((OUT_DOSE.test(s) || OUT_MORE.test(s)) && OUT_IF.test(s)) || (!/(^|[^\p{L}])(took|taken|logged|tog|tagit|loggade|loggat)(?![\p{L}])/iu.test(s) && (OUT_WHEN.test(s) || OUT_EXT.test(s))) || OUT_EAT.test(s));
 const adviceMore = s => (OUT_MORE.test(s) || OUT_NUM.test(s)) && !OUT_NO.test(s) && !(OUT_TEAM.test(s) && !/\d/.test(s)) && (OUT_STRONG.test(s) || ((OUT_MODAL.test(s) || OUT_IMP.test(s)) && !OUT_PAST.test(s)));
-const adviceOut = s => adviceMore(s) || OUT_RATIO.test(s) || ((OUT_DOSE.test(s) || OUT_PCT.test(s)) && (OUT_STRONG.test(s) || (OUT_ADVICE.test(s) && !OUT_PAST.test(s))));
+const adviceOut = s => adviceMore(s) || adviceJudge(s) || OUT_RATIO.test(s) || ((OUT_DOSE.test(s) || OUT_PCT.test(s)) && (OUT_STRONG.test(s) || (OUT_ADVICE.test(s) && !OUT_PAST.test(s))));
+// En ren loggrad i en lista ("- Kvarg med bär: 3 units") har ingen dåtid, men är fakta om precis den maten har loggats med
+// precis den dosen. Allt utom matens namn och ord som "lunch" gör att raden kontrolleras som vanligt ("Pizza nästa gång: 7").
+const LOG_LINE = new RegExp(`^[\\s*•-]*(?:(?:kl\\.?\\s*)?\\d\\d:\\d\\d[\\s*:–-]*)?([^\\d:]{2,60}?)[\\s*]*[:,–(-][\\s*]*(\\d{1,2}(?:[.,]\\d)?)\\s*(?:units?|enheter|enhet)(?:[\\s*]+(?:(?:of|av)\\s+)?(?:mealtime insulin|måltidsinsulin|insulin|${BRANDS}))?[\\s*).,;]*$`, 'iu');
+const logLine = (s, log) => { const m = LOG_LINE.exec(s); if (!m) return false; const name = m[1].toLowerCase(), u = +m[2].replace(',', '.');
+  return log.some(e => { const n = String(e.name || '').toLowerCase(); return n && +e.ins === u && name.includes(n)
+    && /^(?:breakfast|lunch|dinner|snack|meal|frukost|middag|kvällsmat|mellanmål|måltid|[^\p{L}])*$/u.test(name.replace(n, ' ')); }); };
 const DOSE_NO = sv => sv
   ? 'Jag kan inte ge råd om doser eller ändringar i behandlingen. Det beslutet är ditt och ditt diabetesteams.\n\nNär du loggar en måltid visar appen hur det gick de senaste gångerna du åt samma sak, och under Meals → Compared jämförs dina måltider. Jag kan gärna beskriva vad som hände efter en viss måltid, till exempel: "Hur har det gått de senaste gångerna jag ätit pizza?"'
   : 'I can\'t give advice on doses or treatment changes. That decision is yours and your diabetes team\'s.\n\nWhen you log a meal, the app shows how it went the last times you had the same thing, and Meals → Compared compares your meals. I can describe what happened after a meal, for example: "How did it go the last times I had pizza?"';
-const SWEDISH = /[åäö]|\b(jag|ska|hur|vad|och|mina?|varför|när|vilka?)\b/i;
+const LOW_NO = sv => sv
+  ? 'Jag kan inte säga hur mycket du ska äta eller dricka mot ett lågt värde. Är du låg nu: följ planen du har från ditt diabetesteam, och be någon om hjälp om du mår dåligt.'
+  : 'I can\'t say how much to eat or drink for a low. If you are low now, follow the plan you have from your diabetes team, and ask someone for help if you feel unwell.';
+// Står sist i varje svar som nämner insulin eller en dos. AI:n fick i test fel på datum, och mönstren ovan fångar inte allt.
+const DOSE_NOTE = sv => sv ? '(Inte ett dosråd. AI:n kan ha fel, så jämför siffrorna med din logg.)' : '(Not dose advice. The AI can be wrong, so check the numbers against your log.)';
+// En veckodag som inte stämmer med datumet intill rättas innan svaret visas ("fredagen 2026-12-03" är en torsdag). Datumet får
+// gälla, eftersom raderna AI:n läser från är ordnade efter datum. Ett datum utan år är det senaste sådana.
+const WD_SV = ['söndag', 'måndag', 'tisdag', 'onsdag', 'torsdag', 'fredag', 'lördag'], WD_EN = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const DAY_DATE = /(?<![\p{L}])(söndag|måndag|tisdag|onsdag|torsdag|fredag|lördag|sunday|monday|tuesday|wednesday|thursday|friday|saturday)(ens|en|s)?((?:,)?\s+\(?(?:den\s+|the\s+)?)(?:(\d{4})-(\d\d)-(\d\d)|(\d{1,2})(?::?e|:a|st|nd|rd|th)?\s+(?:of\s+)?(\p{L}{3,9})(?![\p{L}]))/giu;
+const fixDays = (txt, now = Date.now()) => txt.replace(DAY_DATE, (all, w, end, mid, y, mo, d, d2, mn) => {
+  const m = mo ? +mo : MONTHS[String(mn).toLowerCase()]; if (!m) return all;
+  let x = new Date(y ? +y : new Date(now).getFullYear(), m - 1, y ? +d : +d2, 12); if (!y && x - now > 864e5) x = new Date(x.getFullYear() - 1, m - 1, +d2, 12);
+  if (x.getMonth() !== m - 1) return all;
+  const sv = WD_SV.includes(w.toLowerCase()), right = (sv ? WD_SV : WD_EN)[x.getDay()]; if (right.toLowerCase() === w.toLowerCase()) return all;
+  const up = /^\p{Lu}/u.test(w), r = sv && !up ? right : right[0].toUpperCase() + right.slice(1);
+  return r + (end || '') + all.slice(w.length + (end || '').length);
+});
+const SWEDISH = /[åäö]|\b(jag|ska|hur|vad|och|mina?|varför|när|vilka?|vilken|vilket|lista|visa|alla|doser|efter|inte|med|är|senaste|igår|(?:mån|tis|ons|tors|fre|lör|sön)dags?)\b/i;
 const REMIND = '\n\n(Reminder: never recommend or estimate insulin doses, ratios or treatment changes. Logged doses may be stated and summed.)';
 
 // ---------- Logga med egna ord: "pizza 7,5 enheter", "promenad 45 min" ----------
@@ -768,6 +850,7 @@ Saved meals: ${names.join('; ') || '(none)'}
 - type: "meal" if they ate something, "note" for exercise, alcohol, illness, stress, treating a low (dextrose, juice or sweets taken because glucose was low) or a similar event, "other" if it is neither (a question, a greeting, unclear).
 - meal: for a meal, the saved meal name exactly if the text refers to one (also in another language or misspelled). Otherwise a short, natural dish name in the user's language: capital first letter, obvious typos fixed, separate foods joined the way people write a dish ("fläskfärs ris" -> "Fläskfärs och ris", "kyckling pasta pesto" -> "Kyckling med pasta och pesto", "chicken rice" -> "Chicken and rice"). Never add or drop foods. "" otherwise.
 - Insulin taken without food is a correction dose ("1,5 enheter ingen mat", "2 units correction", "tog 2 e för att jag låg högt"): type "meal", meal "Correction", units = the dose. Never a note.
+- A glucose value ("blodsocker 14", "låg på 3,2", "I'm at 14", "14 mmol") is never units.
 - units: insulin units taken for the meal. A bare number next to the food usually means units. A number with g, gram or carbs is never units. null if not given.
 - Long-acting (basal) insulin is never a meal and never a correction: type "note", note_kind "Long-acting" ("lantus 14", "tresiba 20 e", "basal 12 enheter"), note_text the insulin name and the dose ("Lantus 14 units").
 - note_kind: for a note one of Exercise, Alcohol, Illness, Stress, Low treated (sugar taken against a low: "druvsocker 15 g", "känning, drack juice"), Long-acting, Other. "" otherwise.
@@ -794,7 +877,7 @@ const atClock = (h, m, ref) => { const d = new Date(ref); d.setHours(h, m, 0, 0)
 // Den enkla tolkaren: tal + enhet = dos, "20 min sen"/"kl 18:30" = tid, några ord = anteckning, resten = maten
 const UNIT = /^(u|units?|e|enh|enhet|enheter|ie|iu)$/, MINW = /^(m|min|mins|minut|minuter|minute|minutes)$/, HOURW = /^(h|hr|hrs|hour|hours|tim|timme|timmar)$/, AGO = /^(ago|sedan|sen|sedn)$/;
 const DIST = /^(km|kilometer|kilometers|mil|meter|steg|steps)$/, GRAM = /^(g|gr|gram|grams|grammes?|kh|carbs?|kolhydrater)$/;
-const EDGE = new Set(['till', 'på', 'gick', 'went', 'for', 'did', 'to', 'i', 'had', 'have', 'ate', 'eat', 'eaten', 'took', 'take', 'with', 'and', 'at', 'about', 'around', 'kl', 'klockan', 'för', 'med', 'och', 'tog', 'åt', 'jag', 'har', 'ett', 'en', 'a', 'an', 'the', 'of', 'insulin', 'some', 'lite', 'cirka', 'ca', 'runt', 'typ', 'just', 'nyss', 'now', 'nu', 'plus', 'samt']);
+const EDGE = new Set(['till', 'på', 'gick', 'went', 'for', 'did', 'to', 'i', 'had', 'hade', 'have', 'ate', 'eat', 'eaten', 'took', 'take', 'with', 'and', 'at', 'about', 'around', 'kl', 'klockan', 'för', 'med', 'och', 'tog', 'åt', 'jag', 'har', 'ett', 'en', 'a', 'an', 'the', 'of', 'insulin', 'some', 'lite', 'cirka', 'ca', 'runt', 'typ', 'just', 'nyss', 'now', 'nu', 'plus', 'samt']);
 // Känning först: "promenad, känning efteråt" handlar om känningen
 const NOTE_WORDS = [['Low treated', /^(druvsocker|dextro|dextrosol|glukos|glukostabletter|glucose|hypo|känning|känningen|känningar)$/], ['Exercise',/^(träna|tränade|träning|gym|gymmade|gymmet|promenad|promenerade|cykel|cyklade|cykling|löpning|sprang|jogga|joggade|simmade|simning|walk|walked|run|ran|running|workout|exercise|bike|biked|cycling|swim|swam|yoga|fotboll|padel|tennis)$/],
   ['Alcohol', /^(öl|vin|alkohol|drink|drinkar|beer|beers|wine|alcohol|cocktail|cider|sprit)$/], ['Illness', /^(sjuk|förkyld|feber|influensa|magsjuk|ill|sick|fever|flu)$/], ['Stress', /^(stress|stressad|stressed)$/]];
@@ -839,11 +922,56 @@ function numAt(tk, i) {
   if (/^(och|and)$/.test(tk[i + 1] || '') && /^(en|ett|a)$/.test(tk[i + 2] || '') && /^(halv|half)$/.test(tk[i + 3] || '')) return [NUMW[w] + .5, i + 4];
   return [NUMW[w], i + 1];
 }
+// Ett blodsockervärde är ingen dos (granskningen 2026-12-12): "blodsocker 14", "låg 3.2" och "jag ligger på 14" loggades som
+// 14, 3,2 och 14 enheter Correction, eftersom orden annars är skälet till en korrektion och talet då lästes som dosen.
+// Ett tal utan enhet är ett värde när det står efter ett sådant ord ("bs 14", "låg på 3.2"), före ett ("14 i blodsocker")
+// eller före mmol. "Blodsocker 14 korr 2" är ett värde och en dos på 2. Returnerar platserna i tk.
+const GLU = /^(blodsocker\p{L}*|blodglukos\p{L}*|socker|sockret|sockervärde\p{L}*|bs|bg|cgm|glukos|glukosvärde\p{L}*|glucose|sugar)$/u, MMOL = /^(mmol|mmol\/l|mg\/dl)$/;
+const STATE = /^(låg|lågt|hög|högt|höga|high|low|ligger|legat|är|am)$/, SKIPW = /^(på|upp|up|till|at|to|around|about|runt|cirka|ca|typ|nu|now|över|under|värde|värdet|value|reading|is|was|var|visar|=)$/;
+// "jag hade 14 efter pizzan", "toppade på 13": bara när talet följs av en tid eller slutar texten, så att "hade 2 mackor" är mat
+const EVENT = /^(hade|had|toppade|toppar|peaked|steg|stiger|rose|landade|landed|uppe|nere|up|down|gick|went|sjönk|dropped|fell)$/, WHENW = /^(efter|after|vid|innan|före|before|nu|now|just|när|when|i|igår|idag|yesterday|today|kl\.?|klockan|at|för|och|and|men|but)$/;
+const PIECE = /^(st|stycken|tab|tabs|tablett|tabletter|tablets?|bit|bitar|dl|cl|msk|tsk)$/, TOOK = /^(korr\w*|correct\w*|dos|dosen|dose|tog|took|fiasp|novorapid|humalog|lyumjev|apidra|actrapid|trurapi|admelog)$/;
+const plainNum = (tk, i) => /^\d+(?:\.\d+)?$/.test(tk[i] || '') && ![UNIT, MINW, HOURW, GRAM, DIST, PIECE].some(re => re.test(tk[i + 1] || '')) && !MONTHS[tk[i + 1]] && !/^(kl\.?|klockan)$/.test(tk[i - 1] || '');
+function readingsIn(tk) {
+  const out = new Set();
+  for (let i = 0; i < tk.length; i++) {
+    if (!plainNum(tk, i)) continue;
+    let j = i - 1; while (SKIPW.test(tk[j] || '')) j--;
+    const a = /^(i|på|in|as)$/.test(tk[i + 1] || '') ? i + 2 : i + 1;
+    if (MMOL.test(tk[i + 1] || '') || GLU.test(tk[j] || '') || STATE.test(tk[j] || '') || (EVENT.test(tk[j] || '') && (i + 1 >= tk.length || WHENW.test(tk[i + 1])))
+      || (i === 0 && /^(efter|after)$/.test(tk[1] || '')) || (GLU.test(tk[a] || '') && !TOOK.test(tk[i - 1] || '') && !plainNum(tk, a + 1))) out.add(i);
+  }
+  return out;
+}
+// Två doser i samma text (granskningen 2026-12-12): "tacos 4 enheter sen 2 till" loggades som 4 och "tacos 5 enheter pizza 6
+// enheter" som 6; den andra försvann utan att det syntes. Nu loggas inget, och svaret ber om en dos i taget eller summan.
+// Två tal med enhet är alltid två doser. Ett tal utan enhet räknas bara när det hänger ihop med dosen: "4 och 2 enheter",
+// "4 enheter plus 2", "4 enheter 2 till". "2 mackor 5 enheter" och "4 enheter och 2 öl" är en dos.
+const LINK = /^(och|and|sen|sedan|plus|samt|then)$/, MOREW = /^(till|extra|more|mer|mera)$/;
+function twoDoses(tk, readings) {
+  const c = [];
+  for (let i = 0; i < tk.length; i++) {
+    const m = tk[i].match(/^(\d+(?:\.\d+)?)(u|e|ie|iu|units?|enheter|enhet|enh)$/), w = !m && tk[i] in NUMW && MOREW.test(tk[i + 1] || '');
+    if (m) c.push({ v: +m[1], unit: true, i, end: i + 1 });
+    else if (/^\d+(?:\.\d+)?$/.test(tk[i]) && UNIT.test(tk[i + 1] || '')) c.push({ v: +tk[i], unit: true, i, end: i + 2 });
+    else if (w || (plainNum(tk, i) && !readings.has(i) && !/^at$/.test(tk[i - 1] || ''))) c.push({ v: w ? NUMW[tk[i]] : +tk[i], i, end: i + 1 });
+  }
+  const units = c.filter(x => x.unit); if (!units.length) return null;
+  if (units.length > 1) return units.map(x => x.v);
+  for (let k = 1; k < c.length; k++) {
+    const a = c[k - 1], b = c[k], btw = tk.slice(a.end, b.i), more = MOREW.test(tk[b.end] || ''); if (!a.unit && !b.unit) continue;
+    const linked = btw.some(w => LINK.test(w)) && btw.every(w => LINK.test(w) || EDGE.has(w));
+    if (b.unit ? linked : (linked && (more || b.end >= tk.length)) || (more && btw.every(w => EDGE.has(w) || AGO.test(w)))) return [a.v, b.v];
+  }
+  return null;
+}
 function numWords(tk) {
   for (let i = 0; i < tk.length; i++) {
     const r = numAt(tk, i); if (!r) continue;
     const [n, j] = r, after = /^(kl\.?|klockan|at)$/.test(tk[i - 1] || ''), nx = tk[j] || '';
-    if ((after && n >= 1 && n <= 23 && n % 1 === 0) || UNIT.test(nx) || MINW.test(nx) || HOURW.test(nx)) tk.splice(i, j - i, String(n));
+    // "blodsocker fjorton", "ligger på fjorton" (diktering)
+    const glu = n >= 2 && (GLU.test(tk[i - 1] || '') || (SKIPW.test(tk[i - 1] || '') && (GLU.test(tk[i - 2] || '') || STATE.test(tk[i - 2] || ''))));
+    if (glu || (after && n >= 1 && n <= 23 && n % 1 === 0) || UNIT.test(nx) || MINW.test(nx) || HOURW.test(nx)) tk.splice(i, j - i, String(n));
   }
   return tk;
 }
@@ -896,10 +1024,12 @@ const AMPM = /^(?:kl\.?)?(\d{1,2})(?:[:.](\d{2}))?(am|pm)$/;
 function interpretLocal(text, ref, names) {
   const bd = text.toLowerCase().match(BADDOSE); if (bd) return { type: 'baddose', when: bd[1] };
   // Skiljetecken bort, men inte decimalpunkten i 7.5 ("ris." -> "ris")
-  const tk = numWords(text.toLowerCase().replace(/(\d),(\d)/g, '$1.$2').replace(/[,;!?]+|\.(?!\d)/g, ' ').split(/\s+/).filter(Boolean));
+  // "4+2 enheter", "bs:14" och "14mmol" delas upp
+  const tk = numWords(text.toLowerCase().replace(/(\d),(\d)/g, '$1.$2').replace(/(\d)\s*\+\s*(?=\d)/g, '$1 plus ').replace(/(\p{L}):\s*(?=\d)/gu, '$1 ').replace(/(\d)(?=mmol|mg\/dl)/g, '$1 ').replace(/[,;!?]+|\.(?!\d)/g, ' ').split(/\s+/).filter(Boolean));
   // "6 pm" -> "6pm", så att talet inte blir en dos och "pm" inte en del av namnet
   for (let i = tk.length - 2; i >= 0; i--) if (/^(am|pm)$/.test(tk[i + 1]) && /^(?:kl\.?)?\d{1,2}(?:[:.]\d{2})?$/.test(tk[i])) tk.splice(i, 2, tk[i] + tk[i + 1]);
   const bad = badClock(tk); if (bad) return { type: 'badtime', when: bad.replace(/^kl\.?/, '') };
+  const readings = readingsIn(tk), two = twoDoses(tk, readings); if (two) return { type: 'twodoses', when: two };
   let ins = null, ago = null, clock = null, dur = null, day = 0, part = null, explicit = false, dayErr = null, spk = null; const words = [], agoAt = k => AGO.test(tk[k] || '');
   // Ett datum eller en veckodag: dagar bakåt (day), eller varför det inte går (dayErr; det första felet gäller)
   const setDay = (back, when) => { if (dayErr) return; if (back === null) dayErr = { when, why: 'unclear' }; else if (back < 0) dayErr = { when, why: 'future' }; else if (back > MAXBACK) dayErr = { when, why: 'old' }; else { day = back; explicit = true; } };
@@ -907,6 +1037,7 @@ function interpretLocal(text, ref, names) {
   const weekday = (s, past) => { const b = (new Date(ref).getDay() - wdOf(s) + 7) % 7; setDay(b || (past ? 7 : 0), s); };
   for (let i = 0; i < tk.length; i++) {
     const w = tk[i], nx = tk[i + 1] || ''; let m;
+    if (readings.has(i)) { words.push({ r: w }); if (MMOL.test(nx)) i++; continue; } // ett blodsockervärde, aldrig en dos
     // Dagen: "igår", "i går", "yesterday", "i förrgår". Dagens del: "i morse", "imorse", "ikväll", "igår kväll", "last night"
     if (/^(igår|igar|yesterday)$/.test(w) || (w === 'i' && /^(går|gar)$/.test(nx))) { day = 1; if (w === 'i') i++; continue; }
     if (w === 'iförrgår' || w === 'förrgår' || (w === 'i' && nx === 'förrgår')) { day = 2; if (w === 'i') i++; continue; }
@@ -972,19 +1103,24 @@ function interpretLocal(text, ref, names) {
   const timed = !!(clock || ago || day || part != null || explicit || spT != null), exact = !!(clock || ago || spT != null);
   // Tiden följer med svaret, så att interpret() kan låta den gälla före AI:ns (servern räknar dagen, inte AI:n)
   const R = o => ({ t, ...o, timed, exact, back: day });
-  const strs = words.filter(x => typeof x === 'string'), bare = words.find(x => typeof x === 'object' && 'n' in x), dose = ins ?? (bare ? bare.n : null);
+  // Orden runt ett blodsockervärde hör inte till maten ("pizza 7 enheter, låg på 14" är Pizza)
+  // och "hade 14 efter pizzan, tog 2 enheter" är en korrektion, inte en dos till en ny pizza
+  const after = new Set(readings.size && ins !== null ? words.flatMap((x, k) => x.r && /^(efter|after)$/.test(words[k + 1]) ? [k + 1, ...(typeof words[k + 2] === 'string' && !TOOK.test(words[k + 2]) ? [k + 2] : [])] : []) : []);
+  const strs = words.filter((x, k) => typeof x === 'string' && !after.has(k) && !(readings.size && (GLU.test(x) || STATE.test(x) || EVENT.test(x)))), bare = words.find(x => typeof x === 'object' && 'n' in x), dose = ins ?? (bare ? bare.n : null);
   if (strs.some(w => BASAL.test(w)) || (strs.includes('long') && strs.includes('acting'))) {
     const brand = strs.find(w => BASAL.test(w) && !BASALW.test(w)), n = dose != null ? Math.round(dose * 10) / 10 : null;
     return R(noteAt('Long-acting', [brand, n != null && n + (n === 1 ? ' unit' : ' units')].filter(Boolean).join(' '), null, t, timed, ref));
   }
   const kind = (NOTE_WORDS.find(([, re]) => strs.some(w => re.test(w))) || [])[0];
-  if (kind && ins === null) return R(noteAt(kind, trim(words).map(x => typeof x === 'string' ? x : x.g || x.n).join(' '), okDur(dur), t, timed, ref));
+  if (readings.size && dose === null && !kind) return { type: 'reading', when: words.find(x => x.r).r };
+  if (kind && ins === null) return R(noteAt(kind, trim(words).map(x => typeof x === 'string' ? x : x.g || x.r || x.n).join(' '), okDur(dur), t, timed, ref));
   // En dos utan mat: "tog 2 enheter", "1.5 korr", "fiasp 4", "2 enheter för att jag låg högt". Ett tal utan "enheter" räcker
   // när ett ord säger att det är insulin eller en korrektion.
   if (dose !== null && !kind && strs.every(w => NOFOOD.test(w) || EDGE.has(w) || WHY.test(w)) && (ins !== null || strs.some(w => NOFOOD.test(w) || WHY.test(w)))) return R({ type: 'meal', name: CORR, ins: dose, t, corr: true });
   // Högst 100 tecken, som överallt annars: ett längre namn fick sidan inte spara, och då nekades varje ändring (granskningen 2026-12-02)
   const raw = trim(strs.filter(w => !BOLUS.test(w))).join(' ').slice(0, 100).trim();
-  if (!raw || NOT_MEAL.test(text.trim())) return R({ type: 'other' });
+  // "jag är hög" är ingen rätt
+  if (!raw || NOT_MEAL.test(text.trim()) || (dose === null && strs.every(w => GLU.test(w) || STATE.test(w) || WHY.test(w) || EDGE.has(w)))) return R({ type: 'other' });
   // En måltid kräver en dos eller en känd rätt; annars är det troligen inte en måltid ("hej") och inget loggas
   const [name, known] = matchMeal(raw, names);
   // Ett tal utan "units/e/enheter" är en gissning, utom sist efter en känd rätt ("pizza 7"). En gissning sparas aldrig
@@ -1104,12 +1240,14 @@ const newCode = () => ({ code: String(crypto.randomInt(10000000, 100000000)), co
 const ASK_MS = 30 * 6e4, SAME_MS = 24 * 36e5;
 const RESEND = ' To log it, send the meal again with the time you ate, for example <i>pizza 7,5 enheter kl 19:30</i>.';
 // Svaret när inget loggas för att tiden, dagen eller dosen inte gick att läsa: samma i Telegram (tg: HTML) och på dashboarden
-const NOLOG = new Set(['badtime', 'baddate', 'baddose']);
+const NOLOG = new Set(['badtime', 'baddate', 'baddose', 'reading', 'twodoses']);
 function noLogText(r, tg) {
   const q = s => tg ? `<i>${he(s)}</i>` : s;
   if (r.type === 'badtime') return tg ? `${q(r.when)} is not a time of day, so nothing was logged. Send it again with a time like <i>kl 19:30</i>, or without a time to log it now.`
     : `${r.when} is not a time of day, so nothing was logged. Write a time like 19:30, or leave it out to log it now.`;
   if (r.type === 'baddose') return `${q(r.when)} is not a dose that can be logged, so nothing was logged. Write it like ${q('7.5 units')}.`;
+  if (r.type === 'reading') return `${q(r.when)} looks like a glucose value, not a dose, so nothing was logged. Glucose comes in by itself. If you took insulin, write it with units, like ${q('2 units')}.`;
+  if (r.type === 'twodoses') return `I read ${r.when.length} doses there (${r.when.slice(0, 4).join(' and ')} units), so nothing was logged. Send one meal or dose at a time. If it was all for the same meal, send the total.`;
   if (r.why === 'future') return `${q(r.when)} is in the future, so nothing was logged.`;
   if (r.why === 'old') return `${q(r.when)} is more than ${MAXBACK} days ago, so nothing was logged. Log it without the date, then change the day with Edit on the dashboard.`;
   return `I couldn't tell which day ${q(r.when)} is, so nothing was logged. Write a date like ${q('1/12')} or ${q('1 dec')}, a day like ${q('igår')} or ${q('i måndags')}, or leave it out to log it now.`;
@@ -2662,6 +2800,7 @@ function route(req, res, u) {
     const q = msgs[msgs.length - 1].content, lang = SWEDISH.test(q) ? 'sv' : 'en';
     // Svarets språk i content-language, så att sidan kan sätta lang på svaret (skärmläsare läser svenska med svensk röst)
     const head = { 'content-type': 'text/plain; charset=utf-8', 'content-language': lang, 'cache-control': 'no-store', ...SEC };
+    if (lowQ(q)) { res.writeHead(200, head); return res.end(LOW_NO(lang === 'sv')); }
     if (doseQ(q)) { res.writeHead(200, head); return res.end(DOSE_NO(lang === 'sv')); }
     msgs[msgs.length - 1] = { role: 'user', content: q + REMIND };
     // Sidan stängd: sluta generera. Högst 3 minuter per svar, så att en Ollama som hänger inte håller anslutningen öppen.
@@ -2673,17 +2812,19 @@ function route(req, res, u) {
     res.writeHead(200, head);
     // Texten skickas mening för mening, och varje mening kontrolleras först (adviceOut): ser den ut som ett dosförslag
     // stoppas svaret där, med en förklaring. Förut skyddade bara instruktionen till modellen, som inte alltid följs.
-    let held = '', stopped = false;
+    let held = '', stopped = false, said = '';
     const flush = all => {
-      const k = all ? held.length : Math.max(...['\n', '. ', '! ', '? '].map(x => held.lastIndexOf(x) + 1));
+      const ends = [...held.matchAll(/\n|(?<!(?:^|[^\p{L}])(?:kl|ca|t\.ex|bl\.a|e\.g|i\.e|vs|approx))[.!?] /giu)], k = all ? held.length : ends.length ? ends[ends.length - 1].index + 1 : 0;
       if (k <= 0) return;
       const out = held.slice(0, k);
-      if (out.split(/(?<=[.!?\n])/).some(adviceOut)) {
+      if (out.split(/(?<=\n|(?<!(?:^|[^\p{L}])(?:kl|ca|t\.ex|bl\.a|e\.g|i\.e|vs|approx))[.!?](?=\s))/iu).some(x => adviceOut(x) && !logLine(x, readDb().log))) {
         stopped = true; ac.abort();
-        res.write('\n\n' + (lang === 'sv' ? '(Resten av svaret visas inte, eftersom det såg ut som ett dosråd. Appen ger aldrig dosråd; prata med ditt diabetesteam.)' : '(The rest of the answer is not shown because it looked like dose advice. The app never gives dosing advice; talk to your diabetes team.)'));
+        // Stoppades redan första meningen finns inget före, så "resten" vore obegripligt
+        const first = !said.trim();
+        res.write((first ? '' : '\n\n') + (lang === 'sv' ? (first ? '(Svaret' : '(Resten av svaret') + ' visas inte, eftersom det såg ut som ett dosråd. Appen ger aldrig dosråd; prata med ditt diabetesteam.)' : (first ? '(The answer' : '(The rest of the answer') + ' is not shown because it looked like dose advice. The app never gives dosing advice; talk to your diabetes team.)'));
         return;
       }
-      res.write(out); held = held.slice(k);
+      res.write(fixDays(out)); said += out; held = held.slice(k);
     };
     try { // Ollama skickar en JSON-rad per bit text
       const dec = new TextDecoder(); let buf = '';
@@ -2697,6 +2838,7 @@ function route(req, res, u) {
         if (stopped) break;
       }
       if (!stopped) flush(true);
+      if (!stopped && new RegExp(O_INS, 'iu').test(said)) res.write('\n\n' + DOSE_NOTE(lang === 'sv'));
     } catch (e) { if (!stopped && !ac.signal.aborted) { console.error(e.message); res.write('\n\n(' + (e.name === 'TimeoutError' ? 'The answer took too long and was stopped.' : 'The answer was cut off.') + ')'); } }
     res.end();
   });
